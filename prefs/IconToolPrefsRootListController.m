@@ -103,10 +103,34 @@ static char kITSpecFingerprintKey;
 // 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
 // 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
 - (void)it_refreshFolderRows {
-    // 清指纹标记,让 specifiers getter 检测变化后重建(ivar 照常由 getter 写入)。
-    // 不直接写 _specifiers=nil —— 那会写坏对象内存导致闪退。
-    objc_setAssociatedObject(self, &kITSpecFingerprintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [self reloadSpecifiers];
+    // 直接重建并写回 _specifiers(非 nil 数组,安全),再让 tableView 自己 reload。
+    // 绝不用 [self reloadSpecifiers] —— Preferences 框架的实现可能直接读 _specifiers ivar,
+    // 不经过我们重写的 specifiers getter,导致指纹检测不触发、新文件夹行永远插不进去。
+    // 这就是"创建文件夹2后面板仍只显示文件夹1"的根因。
+    NSMutableArray *base = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
+    [self insertFolderSpecifiersInto:base];
+    if (base.count) {
+        _specifiers = base;
+        objc_setAssociatedObject(self, &kITSpecFingerprintKey,
+                                 [self it_foldersFingerprint], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [self.tableView reloadData];
+
+    // 诊断:重建后每个文件夹行的名字/位置/缓存index,与真实 folders 对比
+    NSMutableArray *rows = [NSMutableArray array];
+    NSUInteger pos = 0;
+    for (PSSpecifier *s in base) {
+        if ([s propertyForKey:@"itFolderRow"] == nil) continue;
+        [rows addObject:@{ @"pos": @(pos),
+                           @"name": [s propertyForKey:@"folderName"] ?: @"",
+                           @"cachedIndex": [s propertyForKey:@"folderIndex"] ?: @(-1) }];
+        pos++;
+    }
+    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+    [diag setObject:@"refresh" forKey:@"event"];
+    [diag setObject:rows forKey:@"folderRows"];
+    [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
+    [diag writeToFile:kITNavDiag atomically:YES];
 }
 
 // 用文件夹行在当前 specifiers 数组中的实际位置定位真实 index。
