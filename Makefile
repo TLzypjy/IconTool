@@ -4,5 +4,11 @@ TARGET := iphone:clang:latest:15.0
 
 include $(THEOS)/makefiles/common.mk
 
+TWEAK_NAME = ITFolderScale
+ITFolderScale_FILES = ITFolderScale.x
+ITFolderScale_CFLAGS = -fobjc-arc
+ITFolderScale_FRAMEWORKS = UIKit
+include $(THEOS_MAKE_PATH)/tweak.mk
+
 SUBPROJECTS += prefs
 include $(THEOS_MAKE_PATH)/aggregate.mk

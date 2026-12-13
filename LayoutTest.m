@@ -3,9 +3,10 @@
 #include <assert.h>
 static NSMutableArray *folders;
 static NSString *dir;
+static NSInteger pageSize;
 @implementation ITPrefsManager (LayoutTest)
 + (NSArray *)folders { return folders; }
-+ (NSMutableDictionary *)readPrefs { return [NSMutableDictionary dictionary]; }
++ (NSMutableDictionary *)readPrefs { return [@{@"folderPageSize":@(pageSize)} mutableCopy]; }
 + (NSArray *)appsInFolderWithID:(NSString *)fid {
     for (NSDictionary *f in folders) if ([f[@"id"] isEqual:fid]) return f[@"apps"];
     return nil;
@@ -132,4 +133,23 @@ int main(void) { @autoreleasepool {
         for (NSString *bid in extra) assert([members countForObject:bid]==1);
     }
     NSLog(@"PASS opaque icons and actual desktop folder totals");
+    NSDictionary *many = @{@"iconLists":@[pool],@"buttonBar":dock};
+    assert([many writeToFile:path atomically:YES]);
+    folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"分页测试",@"apps":pool}] mutableCopy];
+    for (NSNumber *n in @[@9,@16,@25,@36,@12,@0,@37]) {
+        pageSize = n.integerValue;
+        NSUInteger cap = pageSize > 0 && pageSize <= 36 ? pageSize : 9;
+        assert([LayoutTest syncFoldersToIconState]);
+        NSDictionary *folder = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0][0];
+        NSArray *parts = folder[@"iconLists"];
+        assert(parts.count == (pool.count+cap-1)/cap && [folder[@"listUniqueIdentifiers"] count]==parts.count);
+        NSMutableArray *flat = [NSMutableArray array];
+        for (NSArray *part in parts) { assert(part.count==MIN(cap,pool.count-flat.count)); [flat addObjectsFromArray:part]; }
+        assert([flat isEqual:pool]);
+    }
+    pageSize = 16;
+    NSDictionary *autoPlan = [LayoutTest organizationPlan:2 labels:@{}];
+    assert(![LayoutTest commitPlan:autoPlan]);
+    for (NSDictionary *f in [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0]) assert([f[@"iconLists"][0] count]==16);
+    NSLog(@"PASS page capacities, order and automatic organization");
 } return 0; }

@@ -266,8 +266,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     folder[@"defaultDisplayName"] = name;
     NSMutableArray *lists = [NSMutableArray array];
     NSMutableArray *listIDs = [NSMutableArray array];
-    for (NSUInteger i = 0; i < entries.count; i += 9) {
-        [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(9u, entries.count - i))] mutableCopy]];
+    NSInteger requested = [[ITPrefsManager readPrefs][@"folderPageSize"] integerValue];
+    NSUInteger capacity = requested >= 1 && requested <= 36 ? (NSUInteger)requested : 9;
+    for (NSUInteger i = 0; i < entries.count; i += capacity) {
+        [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(capacity, entries.count - i))] mutableCopy]];
         [listIDs addObject:NSUUID.UUID.UUIDString];
     }
     folder[@"iconLists"] = lists;

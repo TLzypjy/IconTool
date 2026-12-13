@@ -31,6 +31,11 @@
 			<string>it_organize:</string>
 		</dict>
 		<dict>
+			<key>cell</key><string>PSButtonCell</string>
+			<key>label</key><string>文件夹布局与图标大小</string>
+			<key>action</key><string>it_folderStyle:</string>
+		</dict>
+		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>

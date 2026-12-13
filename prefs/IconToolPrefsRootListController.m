@@ -220,7 +220,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.5.2"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.6.0"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -253,6 +253,47 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [owner presentViewController:alert animated:YES completion:nil];
     }];
+}
+
+- (void)it_folderStyle:(PSSpecifier *)sender {
+    NSDictionary *prefs = [ITPrefsManager readPrefs];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"文件夹布局与图标大小" message:@"第一栏：每页图标数（1–36）\n3×3 填 9，4×4 填 16\n5×5 填 25，6×6 填 36\n请匹配现有布局插件的行列数。\n\n第二栏：文件夹内图标大小（60–130%）\n100 为原大小。保存后点右上角「应用」。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f){
+        f.keyboardType = UIKeyboardTypeNumberPad;
+        f.accessibilityLabel = f.placeholder = @"每页图标数量";
+        f.text = [prefs[@"folderPageSize"] ?: @9 stringValue];
+        f.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f){
+        f.keyboardType = UIKeyboardTypeNumberPad;
+        f.accessibilityLabel = f.placeholder = @"图标大小百分比";
+        f.text = [prefs[@"folderIconPercent"] ?: @100 stringValue];
+        f.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    UITextField *size = a.textFields.firstObject, *scale = a.textFields.lastObject;
+    __weak typeof(self) owner = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSInteger n = size.text.integerValue, pct = scale.text.integerValue;
+        NSString *error = nil;
+        if (n < 1 || n > 36 || pct < 60 || pct > 130 || ![size.text isEqual:@(n).stringValue] || ![scale.text isEqual:@(pct).stringValue]) {
+            error = @"每页请输入 1–36 的整数，大小请输入 60–130 的整数，不带百分号。";
+        } else {
+            NSMutableDictionary *updated = [ITPrefsManager readPrefs];
+            if (!updated[@"folders"]) updated[@"folders"] = @[];
+            updated[@"folderPageSize"] = @(n);
+            updated[@"folderIconPercent"] = @(pct);
+            [ITPrefsManager writePrefs:updated];
+            NSDictionary *saved = [ITPrefsManager readPrefs];
+            if (![saved[@"folderPageSize"] isEqual:@(n)] || ![saved[@"folderIconPercent"] isEqual:@(pct)]) error = @"设置保存失败。";
+        }
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *notice = [UIAlertController alertControllerWithTitle:@"文件夹布局" message:error preferredStyle:UIAlertControllerStyleAlert];
+            [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [owner presentViewController:notice animated:YES completion:nil];
+        });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)it_organize:(PSSpecifier *)sender {
