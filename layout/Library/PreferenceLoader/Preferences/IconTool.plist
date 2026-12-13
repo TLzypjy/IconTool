@@ -8,6 +8,8 @@
 		<string>IconToolPrefs</string>
 		<key>cell</key>
 		<string>PSLinkCell</string>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>label</key>
 		<string>桌面图标整理</string>
 		<key>isController</key>
