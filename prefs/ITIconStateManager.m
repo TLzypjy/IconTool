@@ -1,4 +1,5 @@
 #import "ITIconStateManager.h"
+#import "../ITGrid.h"
 #import "ITPrefsManager.h"
 #import <spawn.h>
 
@@ -266,8 +267,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     folder[@"defaultDisplayName"] = name;
     NSMutableArray *lists = [NSMutableArray array];
     NSMutableArray *listIDs = [NSMutableArray array];
-    NSInteger requested = [[ITPrefsManager readPrefs][@"folderPageSize"] integerValue];
-    NSUInteger capacity = requested >= 1 && requested <= 36 ? (NSUInteger)requested : 9;
+    NSDictionary *settings = [ITPrefsManager readPrefs];
+    ITGrid grid = ITReadGrid(settings);
+    NSUInteger capacity = grid.x * grid.y;
+    if (!settings[@"folderX"] && !settings[@"folderY"]) capacity = ITNumber(settings[@"folderPageSize"],1,36,9);
     for (NSUInteger i = 0; i < entries.count; i += capacity) {
         [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(capacity, entries.count - i))] mutableCopy]];
         [listIDs addObject:NSUUID.UUID.UUIDString];

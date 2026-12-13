@@ -1,6 +1,6 @@
 Package: com.ishii.icontool
 Name: 桌面图标整理
-Version: 0.6.0
+Version: 0.6.1
 Icon: https://raw.githubusercontent.com/TLzypjy/IconTool/main/SileoIcon.png
 Architecture: iphoneos-arm64
 Depends: preferenceloader, mobilesubstrate (>= 0.9.7100)

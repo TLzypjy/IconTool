@@ -3,6 +3,74 @@
 #import "ITFolderDetailVC.h"
 #import "ITIconStateManager.h"
 #import "ITSnapshots.h"
+#import <Preferences/PSTableCell.h>
+#import <Preferences/PSSpecifier.h>
+#import "../ITGrid.h"
+
+@interface ITGridSliderCell : PSTableCell
+@property(nonatomic,strong) UISlider *gridSlider;
+@property(nonatomic,strong) UILabel *gridValue;
+@property(nonatomic,copy) NSString *gridKey;
+@end
+@implementation ITGridSliderCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuse specifier:(PSSpecifier *)spec {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuse specifier:spec])) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        _gridSlider = [UISlider new];
+        _gridValue = [UILabel new];
+        _gridValue.textAlignment = NSTextAlignmentRight;
+        _gridValue.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+        _gridValue.textColor = UIColor.systemBlueColor;
+        [self.contentView addSubview:_gridSlider];
+        [self.contentView addSubview:_gridValue];
+        [_gridSlider addTarget:self action:@selector(gridChanged:) forControlEvents:UIControlEventValueChanged];
+        [self refreshCellContentsWithSpecifier:spec];
+    }
+    return self;
+}
+- (void)refreshCellContentsWithSpecifier:(PSSpecifier *)spec {
+    [super refreshCellContentsWithSpecifier:spec];
+    if (!_gridSlider) return;
+    self.gridKey = [spec propertyForKey:@"gridKey"];
+    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
+    ITGrid g = ITReadGrid([ITPrefsManager readPrefs]);
+    _gridSlider.minimumValue = scale ? 0.5 : 1;
+    _gridSlider.maximumValue = scale ? 1.5 : 8;
+    _gridSlider.value = scale ? g.percent/100.0 : ([_gridKey isEqual:@"folderX"] ? g.x : g.y);
+    _gridSlider.accessibilityLabel = self.textLabel.text = spec.name;
+    [self showGridValue];
+}
+- (void)showGridValue {
+    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
+    _gridValue.text = scale ? [NSString stringWithFormat:@"%.2f×",_gridSlider.value] : [NSString stringWithFormat:@"%.0f",_gridSlider.value];
+    _gridSlider.accessibilityValue = _gridValue.text;
+}
+- (void)gridChanged:(UISlider *)sender {
+    if (!_gridKey.length) return;
+    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
+    NSInteger val = scale ? lroundf(sender.value*20)*5 : lroundf(sender.value);
+    sender.value = scale ? val/100.0 : val;
+    [self showGridValue];
+    NSMutableDictionary *p = [ITPrefsManager readPrefs];
+    if ([p[_gridKey] isEqual:@(val)]) return;
+    p[_gridKey] = @(val);
+    ITGrid grid = ITReadGrid(p);
+    p[@"folderX"] = @(grid.x); p[@"folderY"] = @(grid.y);
+    p[@"folderPageSize"] = @(grid.x*grid.y);
+    if (!p[@"folders"]) p[@"folders"] = @[];
+    [ITPrefsManager writePrefs:p];
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width, h = self.contentView.bounds.size.height;
+    CGFloat left = MIN(122,w*0.39);
+    self.textLabel.font = [UIFont systemFontOfSize:14];
+    self.textLabel.adjustsFontSizeToFitWidth = YES;
+    self.textLabel.frame = CGRectMake(14,0,MAX(0,left-19),h);
+    _gridSlider.frame = CGRectMake(left,0,MAX(0,w-left-65),h);
+    _gridValue.frame = CGRectMake(w-59,0,46,h);
+}
+@end
 
 static ITSnapshots *ITStore(void) {
     return [[ITSnapshots alloc] initWithLayout:@"/var/mobile/Library/SpringBoard/IconState.plist" preferences:ITPrefsManager.prefsPath directory:@"/var/mobile/Library/IconTool/Backups"];
@@ -220,7 +288,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.6.0"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.6.1"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
