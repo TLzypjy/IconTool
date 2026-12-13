@@ -368,13 +368,12 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *bid = (indexPath.section == 0) ? self.selected[indexPath.row] : [self visibleApps][indexPath.row];
-    BOOL nowOn = ![self.selected containsObject:bid];
-    if (nowOn) {
-        [self.selected addObject:bid];
-    } else {
-        [self.selected removeObject:bid];
-    }
+    // 已加入段点击不处理: 移除只能通过"编辑"模式下的红色删除按钮,
+    // 避免误触把已加入的 App 直接删掉。
+    if (indexPath.section == 0) return;
+    NSString *bid = [self visibleApps][indexPath.row];
+    if (!bid.length || [self.selected containsObject:bid]) return;
+    [self.selected addObject:bid];
     [self persist];
     [self.tableView reloadData];
 }
