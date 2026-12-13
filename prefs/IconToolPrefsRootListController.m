@@ -103,10 +103,10 @@ static char kITSpecFingerprintKey;
 // 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
 // 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
 - (void)it_refreshFolderRows {
-    // 直接重建并写回 _specifiers(非 nil 数组,安全),再让 tableView 自己 reload。
-    // 绝不用 [self reloadSpecifiers] —— Preferences 框架的实现可能直接读 _specifiers ivar,
-    // 不经过我们重写的 specifiers getter,导致指纹检测不触发、新文件夹行永远插不进去。
-    // 这就是"创建文件夹2后面板仍只显示文件夹1"的根因。
+    // 先把 _specifiers 更新成含文件夹行的新数组,再调 reloadSpecifiers。
+    // reloadSpecifiers 会基于这个新数组重建 section/行→specifier 映射;
+    // 绝不用 [tableView reloadData] —— 它只重画单元格,不重建映射,
+    // 会导致点"创建文件夹"实际触发文件夹行的 openFolder:(跳空白/子界面),这正是上一版的崩溃点。
     NSMutableArray *base = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
     [self insertFolderSpecifiersInto:base];
     if (base.count) {
@@ -114,23 +114,18 @@ static char kITSpecFingerprintKey;
         objc_setAssociatedObject(self, &kITSpecFingerprintKey,
                                  [self it_foldersFingerprint], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [self.tableView reloadData];
+    [self reloadSpecifiers];
+}
 
-    // 诊断:重建后每个文件夹行的名字/位置/缓存index,与真实 folders 对比
-    NSMutableArray *rows = [NSMutableArray array];
-    NSUInteger pos = 0;
-    for (PSSpecifier *s in base) {
-        if ([s propertyForKey:@"itFolderRow"] == nil) continue;
-        [rows addObject:@{ @"pos": @(pos),
-                           @"name": [s propertyForKey:@"folderName"] ?: @"",
-                           @"cachedIndex": [s propertyForKey:@"folderIndex"] ?: @(-1) }];
-        pos++;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 从选应用子界面返回时数据可能已变(加了应用/在别处创建了文件夹)。
+    // 只在指纹真的变了才重建,避免无谓刷新与递归。
+    NSString *fp = [self it_foldersFingerprint];
+    NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
+    if (![cachedFP isEqualToString:fp]) {
+        [self it_refreshFolderRows];
     }
-    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
-    [diag setObject:@"refresh" forKey:@"event"];
-    [diag setObject:rows forKey:@"folderRows"];
-    [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
-    [diag writeToFile:kITNavDiag atomically:YES];
 }
 
 // 用文件夹行在当前 specifiers 数组中的实际位置定位真实 index。
