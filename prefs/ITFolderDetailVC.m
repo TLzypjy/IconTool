@@ -14,7 +14,6 @@
 @property (nonatomic, strong) NSArray<NSString *> *allBundleIDs;      // 全部已安装应用(bundleID)
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *nameMap;   // bid -> 显示名
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;  // bid -> 图标
-@property (nonatomic, strong) NSArray<NSString *> *visible;           // 当前显示的(搜索过滤后)
 @property (nonatomic, strong) UISearchBar *searchBar;
 @end
 
@@ -60,14 +59,32 @@
         if (!nm.length && [app respondsToSelector:@selector(localizedName)]) {
             nm = [app performSelector:@selector(localizedName)];
         }
-        [names setObject:(nm.length ? nm : bid) forKey:bid];
+        // 没有真实本地化名的是系统隐藏 service(AAUIViewService 等),不是桌面 App,过滤掉
+        if (!nm.length) continue;
+        [names setObject:nm forKey:bid];
     }
 
     self.nameMap = names;
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
-    self.visible = [self availableApps];
+    // visible 改为实时计算(见 -visibleApps),加入后 reloadData 即自动从底部消失
+}
+
+// 实时计算底部显示列表: 未加入的 + 搜索过滤
+- (NSArray *)visibleApps {
+    NSArray *pool = [self availableApps];
+    NSString *q = self.searchBar.text;
+    if (q.length == 0) return pool;
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *bid in pool) {
+        NSString *nm = [self displayNameFor:bid];
+        if ([nm rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [bid rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [result addObject:bid];
+        }
+    }
+    return result;
 }
 
 - (UIImage *)iconForBundleID:(NSString *)bid {
@@ -107,20 +124,6 @@
 #pragma mark - 搜索过滤
 
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
-    NSArray *pool = [self availableApps];
-    if (searchText.length == 0) {
-        self.visible = pool;
-    } else {
-        NSMutableArray *result = [NSMutableArray array];
-        for (NSString *bid in pool) {
-            NSString *nm = [self displayNameFor:bid];
-            if ([nm rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [bid rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [result addObject:bid];
-            }
-        }
-        self.visible = result;
-    }
     [self.tableView reloadData];
 }
 
@@ -163,7 +166,7 @@
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (section == 0) ? self.selected.count : self.visible.count;
+    return (section == 0) ? self.selected.count : [self visibleApps].count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -183,7 +186,7 @@
     if (isSelectedSection) {
         bid = self.selected[indexPath.row];
     } else {
-        bid = self.visible[indexPath.row];
+        bid = [self visibleApps][indexPath.row];
     }
 
     cell.textLabel.text = [self displayNameFor:bid];
@@ -236,7 +239,7 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *bid = (indexPath.section == 0) ? self.selected[indexPath.row] : self.visible[indexPath.row];
+    NSString *bid = (indexPath.section == 0) ? self.selected[indexPath.row] : [self visibleApps][indexPath.row];
     BOOL nowOn = ![self.selected containsObject:bid];
     if (nowOn) {
         [self.selected addObject:bid];
