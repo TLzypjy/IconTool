@@ -31,14 +31,58 @@
     return self;
 }
 
-#pragma mark - 枚举已安装应用 + 名称(iOS 16 用 localizedNameForContext:)
+#pragma mark - 桌面图标清单(iconState) — 唯一权威数据源
+
+// iconState 里元素有两种: 字符串=bundleID; 字典=文件夹(listType=folder,list=子项) 或 {bundleIdentifier:...}
+- (void)collectBundleIDsFrom:(id)node into:(NSMutableSet *)set {
+    if ([node isKindOfClass:[NSString class]]) {
+        if ([node length]) [set addObject:node];
+    } else if ([node isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)node) [self collectBundleIDsFrom:item into:set];
+    } else if ([node isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)node;
+        NSString *bid = [d objectForKey:@"bundleIdentifier"] ?: [d objectForKey:@"bundleID"];
+        if ([bid isKindOfClass:[NSString class]] && bid.length) [set addObject:bid];
+        id sub = [d objectForKey:@"list"];   // 文件夹内嵌图标
+        if (sub) [self collectBundleIDsFrom:sub into:set];
+    }
+}
+
+// 读 iconState,拿到桌面上真实存在的 bundleID 集合。读不到返回 nil(走回退)。
+- (NSSet *)homeScreenBundleIDs {
+    NSArray *paths = @[
+        @"/var/mobile/Library/SpringBoard/iconState.plist",
+        @"/private/var/mobile/Library/SpringBoard/iconState.plist"
+    ];
+    NSDictionary *state = nil;
+    for (NSString *p in paths) {
+        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+        if (d && ([d objectForKey:@"iconLists"] || [d objectForKey:@"buttonBar"])) {
+            state = d;
+            break;
+        }
+    }
+    // 备选: com.apple.springboard.plist 里的 iconState 键
+    if (!state) {
+        NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
+        NSDictionary *inner = [sb objectForKey:@"iconState"];
+        if ([inner isKindOfClass:[NSDictionary class]]) state = inner;
+    }
+    if (!state) return nil;
+
+    NSMutableSet *set = [NSMutableSet set];
+    [self collectBundleIDsFrom:[state objectForKey:@"buttonBar"] into:set];
+    [self collectBundleIDsFrom:[state objectForKey:@"iconLists"] into:set];
+    return set.count ? set : nil;
+}
+
+#pragma mark - 枚举应用 + 名称(iOS 16 用 localizedNameForContext:)
 
 - (void)loadInstalledApps {
-    NSMutableDictionary *names = [NSMutableDictionary dictionary];
+    // 1) 建 bid -> 显示名(从所有已安装 App 里取名字)
+    NSMutableDictionary *allNames = [NSMutableDictionary dictionary];
     Class workspaceClass = objc_getClass("LSApplicationWorkspace");
     id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
-    // allApplications 含大量 XPC 后台 service(AAUIViewService 等,无图标不显示在桌面);
-    // allInstalledApplications 才是真正的桌面 App(用户 + 系统内置)
     NSArray *apps = [workspace performSelector:@selector(allInstalledApplications)];
 
     SEL nameSel = @selector(localizedNameForContext:);
@@ -46,9 +90,7 @@
 
     for (id app in apps) {
         NSString *bid = [app performSelector:@selector(applicationIdentifier)];
-        if (!bid.length) {
-            bid = [app performSelector:@selector(bundleIdentifier)];
-        }
+        if (!bid.length) bid = [app performSelector:@selector(bundleIdentifier)];
         if (!bid.length) continue;
 
         NSString *nm = nil;
@@ -61,16 +103,31 @@
         if (!nm.length && [app respondsToSelector:@selector(localizedName)]) {
             nm = [app performSelector:@selector(localizedName)];
         }
-        // 系统占位网格图标(AAUIViewService 等 XPC service)不是桌面 App,过滤掉
-        if ([self isPlaceholderApp:bid]) continue;
-        [names setObject:(nm.length ? nm : bid) forKey:bid];
+        [allNames setObject:(nm.length ? nm : bid) forKey:bid];
+    }
+
+    // 2) 只保留桌面上真实存在的 App(iconState 白名单)
+    NSMutableDictionary *names = [NSMutableDictionary dictionary];
+    NSSet *homeBids = [self homeScreenBundleIDs];
+    if (homeBids) {
+        for (NSString *bid in homeBids) {
+            if ([bid hasPrefix:@"com.apple.webclip"]) continue;  // 网页剪辑无真图标
+            NSString *nm = [allNames objectForKey:bid];
+            [names setObject:(nm.length ? nm : bid) forKey:bid];
+        }
+    } else {
+        // 回退: 读不到 iconState 时用占位图判据(老逻辑)
+        for (NSString *bid in allNames) {
+            if ([self isPlaceholderApp:bid]) continue;
+            [names setObject:[allNames objectForKey:bid] forKey:bid];
+        }
     }
 
     self.nameMap = names;
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
-    // 清理"已加入"里之前误加的网格 service(不在真实 App 列表的),写回
+    // 清理"已加入"里不在桌面清单的项,写回
     NSMutableArray *cleaned = [NSMutableArray array];
     for (NSString *bid in self.selected) {
         if ([names objectForKey:bid]) [cleaned addObject:bid];
@@ -79,7 +136,6 @@
         self.selected = cleaned;
         [self persist];
     }
-    // visible 改为实时计算(见 -visibleApps),加入后 reloadData 即自动从底部消失
 }
 
 // 实时计算底部显示列表: 未加入的 + 搜索过滤
