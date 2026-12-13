@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>图标整理</string>
 			<key>footerText</key>
-			<string>创建文件夹并选好应用后,点下方「应用到桌面」写入布局并重启桌面</string>
+			<string>选好应用后，点右上角「应用」保存布局并重启桌面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -45,42 +45,6 @@
 			<string>恢复初始布局</string>
 			<key>action</key>
 			<string>restoreLayoutAction:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>关于</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>应用到桌面并重启</string>
-			<key>action</key>
-			<string>respringAction:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSTitleValueCell</string>
-			<key>label</key>
-			<string>版本：0.3.2</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSTitleValueCell</string>
-			<key>label</key>
-			<string>作者：TL</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>越狱源：https://tlzypjy.github.io/jb-repo/</string>
-			<key>action</key>
-			<string>it_addSource:</string>
-			<key>itSourceRow</key>
-			<true/>
 		</dict>
 	</array>
 </dict>

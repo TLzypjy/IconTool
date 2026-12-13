@@ -148,6 +148,7 @@ static char kITSpecFingerprintKey;
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"应用" style:UIBarButtonItemStylePlain target:self action:@selector(respringAction:)];
     // 从选应用子界面返回时数据可能已变(加了应用/在别处创建了文件夹)。
     NSString *fp = [self it_foldersFingerprint];
     NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
@@ -166,14 +167,15 @@ static char kITSpecFingerprintKey;
         [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
     }
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    if (indexPath.section == 0 && indexPath.row == 0 && tableView.tableFooterView.tag != 783041) {
+        __weak typeof(self) owner = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [owner it_installFooter:tableView]; });
+    }
     BOOL snapshot = [spec propertyForKey:@"itSnapshot"] != nil;
-    BOOL source = [[spec propertyForKey:@"itSourceRow"] boolValue];
     UILabel *label = cell.textLabel;
-    label.font = [UIFont preferredFontForTextStyle:(snapshot || source) ? UIFontTextStyleSubheadline : UIFontTextStyleBody];
-    label.adjustsFontSizeToFitWidth = source;
-    label.minimumScaleFactor = source ? 0.65 : 1.0;
-    if (source || snapshot) {
-        label.textColor = source ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+    label.font = [UIFont preferredFontForTextStyle:snapshot ? UIFontTextStyleSubheadline : UIFontTextStyleBody];
+    if (snapshot) {
+        label.textColor = UIColor.secondaryLabelColor;
         return;
     }
     if ([[spec propertyForKey:@"itFolderRow"] boolValue]) {
@@ -183,8 +185,38 @@ static char kITSpecFingerprintKey;
     }
 }
 
-- (void)it_addSource:(PSSpecifier *)specifier {
-    NSString *repo = @"https://tlzypjy.github.io/jb-repo/";
+static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
+
+- (void)it_installFooter:(UITableView *)table {
+    if (table.tableFooterView.tag == 783041 || table.bounds.size.width <= 0) return;
+    CGFloat width = table.bounds.size.width;
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
+    footer.tag = 783041;
+    footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    NSArray *lines = @[@"作者：TL", @"版本号：0.3.3"];
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.text = lines[i];
+        label.font = [UIFont systemFontOfSize:i ? 12 : 13 weight:i ? UIFontWeightRegular : UIFontWeightMedium];
+        label.textColor = UIColor.secondaryLabelColor;
+        [footer addSubview:label];
+    }
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.frame = CGRectMake(12,47,width-24,44);
+    button.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    button.titleLabel.font = [UIFont systemFontOfSize:12];
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    [button setTitle:[@"越狱源：" stringByAppendingString:ITRepoURL] forState:UIControlStateNormal];
+    [button setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+    [button addTarget:self action:@selector(it_addSource:) forControlEvents:UIControlEventTouchUpInside];
+    [footer addSubview:button];
+    table.tableFooterView = footer;
+}
+
+- (void)it_addSource:(UIButton *)sender {
+    NSString *repo = ITRepoURL;
     UIPasteboard.generalPasteboard.string = repo;
     NSURL *url = [NSURL URLWithString:[@"sileo://source/" stringByAppendingString:repo]];
     __weak typeof(self) owner = self;
@@ -452,7 +484,7 @@ static char kITSpecFingerprintKey;
 }
 
 // 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
-- (void)respringAction:(PSSpecifier *)specifier {
+- (void)respringAction:(UIBarButtonItem *)sender {
     NSDictionary *info = [ITIconStateManager applyToHomeScreen];
 
     BOOL synced = [[info objectForKey:@"sync"] boolValue];
