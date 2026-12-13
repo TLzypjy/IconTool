@@ -16,9 +16,9 @@ static NSString *const kITFoldersDidChange = @"com.ishii.icontool.foldersDidChan
 static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
 static NSString *const kITNavDiag         = @"/var/mobile/Library/Preferences/com.ishii.icontool.nav.debug.plist";
 
-// 我们自己的 specifier 缓存(关联对象),绝不碰 PSListController 私有 ivar _specifiers。
-// 缓存带 folders 指纹:数据一变自动重建,reload 时真正插入新的文件夹行。
-static char kITSpecArrayKey;
+// 指纹标记(关联对象):记录当前 _specifiers 对应的 folders 数据版本。
+// ivar _specifiers 必须照常写入(Preferences 的 tableView 数据源直接读它,
+// 全用关联对象会导致面板空白);但用指纹判断数据变化时强制重建。
 static char kITSpecFingerprintKey;
 
 @implementation IconToolPrefsRootListController
@@ -45,20 +45,19 @@ static char kITSpecFingerprintKey;
     return fp;
 }
 
-// 完全用关联对象缓存 specifier,不读写 PSListController 私有 ivar _specifiers。
-// 之前直接写 _specifiers=nil 会写坏对象内存导致闪退,这是根本原因。
+// 照常写入 ivar _specifiers(Preferences 的 tableView 数据源直接读它,不能全用关联对象),
+// 但用 folders 指纹判断数据是否变化:一变就重建,保证新文件夹行真正插进去。
+// 只写非 nil 的 base 数组(历史崩溃是 _specifiers=nil + block 捕获 self 造成,写 base 安全)。
 - (NSArray *)specifiers {
-    NSArray *cached = objc_getAssociatedObject(self, &kITSpecArrayKey);
-    NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
     NSString *fp = [self it_foldersFingerprint];
-    if (!cached || ![cachedFP isEqualToString:fp]) {
+    NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
+    if (!_specifiers || ![cachedFP isEqualToString:fp]) {
         NSMutableArray *base = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
         [self insertFolderSpecifiersInto:base];
-        objc_setAssociatedObject(self, &kITSpecArrayKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        _specifiers = base;
         objc_setAssociatedObject(self, &kITSpecFingerprintKey, fp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        cached = base;
     }
-    return cached;
+    return _specifiers;
 }
 
 #pragma mark - 动态文件夹行
@@ -101,9 +100,8 @@ static char kITSpecFingerprintKey;
 // 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
 // 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
 - (void)it_refreshFolderRows {
-    // 清掉我们自己的缓存,强制 specifiers getter 重新生成文件夹行。
-    // 不写 PSListController 私有 ivar,避免再次写坏对象内存。
-    objc_setAssociatedObject(self, &kITSpecArrayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 清指纹标记,让 specifiers getter 检测变化后重建(ivar 照常由 getter 写入)。
+    // 不直接写 _specifiers=nil —— 那会写坏对象内存导致闪退。
     objc_setAssociatedObject(self, &kITSpecFingerprintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self reloadSpecifiers];
 }
