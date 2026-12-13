@@ -9,7 +9,7 @@
 		<key>cell</key>
 		<string>PSLinkCell</string>
 		<key>label</key>
-		<string>IconTool</string>
+		<string>桌面图标整理</string>
 		<key>isController</key>
 		<true/>
 	</dict>
