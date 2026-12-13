@@ -91,28 +91,32 @@ extern char **environ;
     return [self isFolderSpecifierAtIndexPath:indexPath];
 }
 
-- (NSArray<UITableViewRowAction *> *)tableView:(UITableView *)tableView editActionsForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return @[];
+    if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return nil;
     NSUInteger index = [[spec propertyForKey:@"folderIndex"] unsignedIntegerValue];
 
     __weak typeof(self) weakSelf = self;
-    // 数组第一个显示在最右侧: 删除(红)在最右,重命名(蓝)在左
-    UITableViewRowAction *deleteAction =
-        [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleDestructive
-                                           title:@"删除"
-                                         handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
-                                             [weakSelf deleteFolderAtIndex:index];
-                                         }];
-    UITableViewRowAction *renameAction =
-        [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleNormal
-                                           title:@"重命名"
-                                         handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
-                                             [weakSelf renameFolderAtIndex:index];
-                                         }];
+    UIContextualAction *renameAction =
+        [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                                                title:@"重命名"
+                                              handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
+                                                  [weakSelf renameFolderAtIndex:index];
+                                                  completion(YES);
+                                              }];
     renameAction.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
 
-    return @[deleteAction, renameAction];
+    UIContextualAction *deleteAction =
+        [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+                                                title:@"删除"
+                                              handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
+                                                  [weakSelf deleteFolderAtIndex:index];
+                                                  completion(YES);
+                                              }];
+
+    UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, renameAction]];
+    config.performsFirstActionWithFullSwipe = NO;  // 禁止全滑误删,必须点按钮
+    return config;
 }
 
 - (void)deleteFolderAtIndex:(NSUInteger)index {
