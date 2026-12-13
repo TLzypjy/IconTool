@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 #import "ITGrid.h"
@@ -133,11 +134,48 @@ static void ITResize(UIView *image, BOOL enabled, NSString *key) {
     [UIView performWithoutAnimation:^{ image.transform = scaled; }];
     ITMark(key);
 }
+// 系统用外层 transform 做展开动画，内部图层单独应用用户比例。
+static char ITContentBase, ITContentApplied;
+static void ITScaleContents(SBIconView *view, BOOL inside) {
+    NSValue *last = objc_getAssociatedObject(view, &ITContentApplied);
+    if (!inside && !last) return;
+    CALayer *layer = view.layer;
+    CATransform3D current = layer.sublayerTransform;
+    BOOL ours = last && CATransform3DEqualToTransform(current, last.CATransform3DValue);
+    if (inside && ours) return;
+    CATransform3D target = current;
+    if (inside) {
+        target = CATransform3DScale(current, ITScale, ITScale, 1);
+        objc_setAssociatedObject(view, &ITContentBase, [NSValue valueWithCATransform3D:current], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &ITContentApplied, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        if (ours) target = [objc_getAssociatedObject(view, &ITContentBase) CATransform3DValue];
+        objc_setAssociatedObject(view, &ITContentBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &ITContentApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!ours) return;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.sublayerTransform = target;
+    [CATransaction commit];
+    if (inside) ITMark(@"folderContentScaled");
+}
+%group ITLocationScale
 %hook SBIconView
-- (void)layoutSubviews {
+- (void)setLocation:(NSString *)location {
     %orig;
-    BOOL inside = ITInFolder(self);
-    if (inside || objc_getAssociatedObject(self, &ITApplied)) ITResize(self, inside, @"wholeIconScaled");
+    if (location) ITScaleContents(self, ITFolderLocation(location));
+}
+%end
+%end
+%hook SBIconView
+- (void)didMoveToSuperview {
+    %orig;
+    if (self.superview) ITScaleContents(self, ITInFolder(self));
+}
+- (void)layoutSubviews {
+    ITScaleContents(self, ITInFolder(self));
+    %orig;
 }
 %end
 
@@ -188,6 +226,9 @@ static void ITResize(UIView *image, BOOL enabled, NSString *key) {
             ITMark(@"layoutProviderAvailable");
         }
         if (grid.percent != 100) {
+            if ([NSClassFromString(@"SBIconView") instancesRespondToSelector:@selector(setLocation:)]) {
+                %init(ITLocationScale);
+            }
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
                 %init(ITMiniGrid);
                 ITMark(@"miniGridAvailable");
