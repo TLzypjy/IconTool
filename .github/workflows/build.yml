@@ -20,6 +20,12 @@ jobs:
           make clean
           make package FINALPACKAGE=1
 
+      - name: Verify bundle architecture
+        run: |
+          BUNDLE=$(find .theos -type f -name IconToolPrefs | head -1)
+          echo "Bundle: $BUNDLE"
+          lipo -info "$BUNDLE"
+
       - name: Upload .deb
         uses: actions/upload-artifact@v4
         with:
