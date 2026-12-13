@@ -68,6 +68,17 @@ static char kITSpecFingerprintKey;
     NSArray *folders = [ITPrefsManager folders];
     if (folders.count == 0) return;
 
+    // 有些 Preferences 版本会把上一次的数组缓存着返回;先把残留的文件夹行清掉,
+    // 否则插入位置会整体偏移,行和 specifier 对不上(点文件夹4 进了文件夹3)。
+    NSMutableIndexSet *stale = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < specs.count; i++) {
+        PSSpecifier *s = specs[i];
+        if ([s isKindOfClass:[PSSpecifier class]] && [s propertyForKey:@"itFolderRow"] != nil) {
+            [stale addIndex:i];
+        }
+    }
+    [specs removeObjectsAtIndexes:stale];
+
     NSUInteger anchor = NSNotFound;
     for (NSUInteger i = 0; i < specs.count; i++) {
         PSSpecifier *s = specs[i];
@@ -135,8 +146,9 @@ static char kITSpecFingerprintKey;
     if ([[PSListController class] instancesRespondToSelector:sel]) {
         [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
     }
-    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if ([spec propertyForKey:@"itFolderRow"] != nil) {
+    // 同样按显示文字判断行类型,避免 specifier 错位导致文件夹行被染成黑字。
+    NSString *folderName = [self it_folderNameAtRow:indexPath inTableView:tableView];
+    if (folderName.length) {
         cell.textLabel.textColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
     } else if (cell.textLabel.text.length) {
         cell.textLabel.textColor = [UIColor labelColor];
@@ -147,7 +159,18 @@ static char kITSpecFingerprintKey;
 
 - (void)createFolder:(PSSpecifier *)specifier {
     NSArray *folders = [ITPrefsManager folders];
-    NSString *name = [NSString stringWithFormat:@"文件夹%lu", (unsigned long)(folders.count + 1)];
+    // 名字必须唯一:按名字定位(点击/桌面对应)全靠它,重名会指到错文件夹。
+    NSUInteger n = folders.count + 1;
+    NSString *name = [NSString stringWithFormat:@"文件夹%lu", (unsigned long)n];
+    while (YES) {
+        BOOL used = NO;
+        for (NSDictionary *f in folders) {
+            if ([[f objectForKey:@"name"] isEqualToString:name]) { used = YES; break; }
+        }
+        if (!used) break;
+        n++;
+        name = [NSString stringWithFormat:@"文件夹%lu", (unsigned long)n];
+    }
     [ITPrefsManager addFolderNamed:name];
     [self it_refreshFolderRows];
 
@@ -158,55 +181,95 @@ static char kITSpecFingerprintKey;
     [diag writeToFile:kITNavDiag atomically:YES];
 }
 
-- (void)openFolder:(PSSpecifier *)specifier {
-    NSString *fid = [specifier propertyForKey:@"folderID"];
-    NSInteger index = [ITPrefsManager indexOfFolderWithID:fid];
-    NSString *clicked = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
+// 按名字打开:名字是屏幕上真正显示的文字,所以"点哪个进哪个"。
+- (BOOL)it_openFolderNamed:(NSString *)name {
+    if (!name.length) return NO;
+    NSArray *folders = [ITPrefsManager folders];
+    for (NSUInteger i = 0; i < folders.count; i++) {
+        NSDictionary *f = folders[i];
+        if (![f isKindOfClass:[NSDictionary class]]) continue;
+        NSString *n = [f objectForKey:@"name"];
+        if (![n isEqualToString:name]) continue;
+        NSString *fid = [f objectForKey:@"id"];
 
-    // 兜底:老数据 specifier 上没有 ID 时按名字找(只用于极旧版本残留行)。
-    if (index == NSIntegerMax && clicked.length) {
-        NSArray *folders = [ITPrefsManager folders];
-        for (NSUInteger i = 0; i < folders.count; i++) {
-            NSString *n = [folders[i] objectForKey:@"name"];
-            if ([n isEqualToString:clicked]) { index = (NSInteger)i; break; }
-        }
+        NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+        [diag setObject:@"openFolderNamed" forKey:@"event"];
+        [diag setObject:name forKey:@"clickedName"];
+        [diag setObject:(fid ?: @"") forKey:@"resolvedID"];
+        [diag setObject:@(i) forKey:@"resolvedIndex"];
+        [diag setObject:@([ITPrefsManager appsInFolderWithID:fid].count) forKey:@"appCount"];
+        [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
+        [diag setObject:[NSDate date] forKey:@"time"];
+        [diag writeToFile:kITNavDiag atomically:YES];
+
+        ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderID:fid name:n];
+        [self.navigationController pushViewController:detail animated:YES];
+        return YES;
     }
-    if (index == NSIntegerMax) return;
+    return NO;
+}
 
-    NSDictionary *folder = [ITPrefsManager folders][(NSUInteger)index];
-    NSString *realName = [folder objectForKey:@"name"] ?: clicked;
-    NSString *realID = [folder objectForKey:@"id"];
+// 点击由这里统一接管:取"被点的那一格实际显示的文字"去定位文件夹。
+// 绝不用 [self specifierAtIndexPath:] 的结果做判据 —— 框架的行→specifier 映射
+// 在动态插行后会错位(点文件夹4 实际拿到文件夹3 的 specifier,应用就存进了文件夹3)。
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    NSString *shown = cell.textLabel.text;
 
-    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
-    [diag setObject:@"openFolder" forKey:@"event"];
-    [diag setObject:clicked forKey:@"clickedName"];
-    [diag setObject:(fid ?: @"") forKey:@"clickedID"];
-    [diag setObject:(realID ?: @"") forKey:@"resolvedID"];
-    [diag setObject:@(index) forKey:@"resolvedIndex"];
-    [diag setObject:@([ITPrefsManager appsInFolderWithID:realID].count) forKey:@"appCount"];
-    [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
-    [diag setObject:[NSDate date] forKey:@"time"];
-    [diag writeToFile:kITNavDiag atomically:YES];
+    if ([self it_openFolderNamed:shown]) {
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        return;   // 已自行处理,不能再交给 super,否则会按错的 specifier 二次跳转
+    }
 
-    ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderID:realID name:realName];
-    [self.navigationController pushViewController:detail animated:YES];
+    // 屏幕上文字对不上文件夹(例如 cell 还没配置好)时,退回 specifier 上的名字。
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    if (spec && [spec propertyForKey:@"itFolderRow"] != nil) {
+        NSString *fallback = [spec propertyForKey:@"folderName"];
+        [tableView deselectRowAtIndexPath:indexPath animated:YES];
+        [self it_openFolderNamed:fallback];
+        return;
+    }
+
+    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
+}
+
+// PSButtonCell 的 action 仍保留(某些路径会走它),但只作为名字兜底,不做位置推算。
+- (void)openFolder:(PSSpecifier *)specifier {
+    NSString *name = [specifier propertyForKey:@"folderName"] ?: [specifier name];
+    [self it_openFolderNamed:name];
 }
 
 #pragma mark - 文件夹行左滑: 删除 / 重命名
 
-- (BOOL)isFolderSpecifierAtIndexPath:(NSIndexPath *)indexPath {
+// 该行是不是文件夹行:以"这一格显示的文字"为准(与点击判据一致)。
+- (NSString *)it_folderNameAtRow:(NSIndexPath *)indexPath inTableView:(UITableView *)tableView {
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    NSString *shown = cell.textLabel.text;
+    if (shown.length) {
+        for (NSDictionary *f in [ITPrefsManager folders]) {
+            if ([[f objectForKey:@"name"] isEqualToString:shown]) return shown;
+        }
+    }
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    return (spec && [spec propertyForKey:@"itFolderRow"] != nil);
+    if (spec && [spec propertyForKey:@"itFolderRow"] != nil) {
+        return [spec propertyForKey:@"folderName"];
+    }
+    return nil;
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return [self isFolderSpecifierAtIndexPath:indexPath];
+    return ([self it_folderNameAtRow:indexPath inTableView:tableView] != nil);
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if (!spec || [spec propertyForKey:@"itFolderRow"] == nil) return nil;
-    NSString *fid = [spec propertyForKey:@"folderID"];
+    // 同样按显示文字定位,避免"滑文件夹4、删掉文件夹3"。
+    NSString *name = [self it_folderNameAtRow:indexPath inTableView:tableView];
+    NSString *fid = nil;
+    if (name.length) {
+        for (NSDictionary *f in [ITPrefsManager folders]) {
+            if ([[f objectForKey:@"name"] isEqualToString:name]) { fid = [f objectForKey:@"id"]; break; }
+        }
+    }
     if (fid.length == 0) return nil;
 
     // handler 只捕获 fid 字符串(值),不捕获 self。
