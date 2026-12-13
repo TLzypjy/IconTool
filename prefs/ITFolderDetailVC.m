@@ -14,6 +14,7 @@
 @property (nonatomic, strong) NSArray<NSString *> *allBundleIDs;      // 全部已安装应用(bundleID)
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *nameMap;   // bid -> 显示名
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;  // bid -> 图标
+@property (nonatomic, strong) NSSet<NSString *> *otherFolderBids;   // 其它文件夹已加入的 bid(本文件夹不可再选)
 @property (nonatomic, strong) UISearchBar *searchBar;
 @end
 
@@ -25,6 +26,8 @@
         _folderIndex = index;
         _folderName = name;
         _selected = [[ITPrefsManager appsInFolderAtIndex:index] mutableCopy];
+        // 其它文件夹已占用的应用,本界面不再显示(一个应用只能进一个文件夹)
+        _otherFolderBids = [ITPrefsManager bundleIDsInOtherFoldersExceptIndex:index];
         _iconCache = [NSMutableDictionary dictionary];
         [self loadInstalledApps];
     }
@@ -232,13 +235,13 @@
     return ph && cur && [ph isEqualToData:cur];
 }
 
-// 底部"所有应用"只显示未加入的
+// 底部"所有应用":排除本文件夹已加入的 + 其它文件夹已占用的,只留真正未加入的应用
 - (NSArray *)availableApps {
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *bid in self.allBundleIDs) {
-        if (![self.selected containsObject:bid]) {
-            [result addObject:bid];
-        }
+        if ([self.selected containsObject:bid]) continue;
+        if ([self.otherFolderBids containsObject:bid]) continue;
+        [result addObject:bid];
     }
     return result;
 }

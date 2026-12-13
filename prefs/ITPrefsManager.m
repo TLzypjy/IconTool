@@ -82,4 +82,19 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
     }
 }
 
++ (NSSet *)bundleIDsInOtherFoldersExceptIndex:(NSUInteger)index {
+    NSMutableSet *result = [NSMutableSet set];
+    NSArray *folders = [self folders];
+    for (NSUInteger i = 0; i < folders.count; i++) {
+        if (i == index) continue;
+        NSDictionary *folder = folders[i];
+        if (![folder isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *apps = [folder objectForKey:@"apps"];
+        if ([apps isKindOfClass:[NSArray class]]) {
+            [result addObjectsFromArray:apps];
+        }
+    }
+    return result;
+}
+
 @end
