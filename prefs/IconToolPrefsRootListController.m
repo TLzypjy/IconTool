@@ -69,11 +69,14 @@ static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
     }
 }
 
-// 注意: 不要重写系统私有方法 -reload,否则与 reloadSpecifiers 形成递归。
-// 刷新只在 controller 自身上下文调用(通知响应 / createFolder),不在 handler block 里直接调。
+// 严禁用 _specifiers = nil 直接写私有 ivar:
+// Theos 头里 PSListController 的 ivar 偏移与真机 iOS 16 布局不一致,
+// 直接写会破坏 self 对象内存(isa/method cache),后续 [self tableView] 抛
+// doesNotRecognizeSelector —— 这正是左滑删除/重命名闪退、点文件夹闪退的根因。
+// 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
+// 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
 - (void)it_refreshFolderRows {
-    _specifiers = nil;
-    [self.tableView reloadData];
+    [self reloadSpecifiers];
 }
 
 #pragma mark - 创建 / 打开
