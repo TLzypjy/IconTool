@@ -61,15 +61,24 @@
         if (!nm.length && [app respondsToSelector:@selector(localizedName)]) {
             nm = [app performSelector:@selector(localizedName)];
         }
-        // 没有真实本地化名的是系统隐藏 service(AAUIViewService 等),不是桌面 App,过滤掉
-        if (!nm.length) continue;
-        [names setObject:nm forKey:bid];
+        // 系统占位网格图标(AAUIViewService 等 XPC service)不是桌面 App,过滤掉
+        if ([self isPlaceholderApp:bid]) continue;
+        [names setObject:(nm.length ? nm : bid) forKey:bid];
     }
 
     self.nameMap = names;
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
+    // 清理"已加入"里之前误加的网格 service(不在真实 App 列表的),写回
+    NSMutableArray *cleaned = [NSMutableArray array];
+    for (NSString *bid in self.selected) {
+        if ([names objectForKey:bid]) [cleaned addObject:bid];
+    }
+    if (cleaned.count != self.selected.count) {
+        self.selected = cleaned;
+        [self persist];
+    }
     // visible 改为实时计算(见 -visibleApps),加入后 reloadData 即自动从底部消失
 }
 
@@ -106,6 +115,17 @@
         img = small;
     }
     return img;
+}
+
+// 系统占位网格图标(灰色格子)—非桌面 XPC service 的图标全是同一张。
+// 拿已知 service 的图标当基准,凡与它一致的就是占位图,不是真桌面 App。
+- (BOOL)isPlaceholderApp:(NSString *)bid {
+    UIImage *placeholder = [self iconForBundleID:@"com.apple.AAUIViewService"];
+    UIImage *current = [self iconForBundleID:bid];
+    if (!current) return YES;                       // 连图标都没有 → 一律过滤
+    NSData *ph = placeholder ? UIImagePNGRepresentation(placeholder) : nil;
+    NSData *cur = UIImagePNGRepresentation(current);
+    return ph && cur && [ph isEqualToData:cur];
 }
 
 // 底部"所有应用"只显示未加入的
