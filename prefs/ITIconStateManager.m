@@ -120,6 +120,9 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                               entryMap:(NSDictionary *)entryMap
                                template:(NSDictionary *)template
                           appEntriesAreDict:(BOOL)appDict {
+    // 不复用 template 字典本身:真机原生文件夹可能带私有的名字/标识键,
+    // 复用会让 SpringBoard 读到旧名字(例如"实用工具")。只借它判断列表键形式。
+    // FBSimulatorControl 证明文件夹条目只需 listType/displayName/iconLists 三个键。
     NSMutableDictionary *folder = [NSMutableDictionary dictionary];
 
     // 文件夹里的 app 条目:直接复用真机原始条目,保证结构与渲染完全一致。
@@ -140,21 +143,19 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         }
     }
 
-    if (template) {
-        // 照抄真机已有文件夹的键结构(iconList 还是 iconLists、listType 值)。
-        NSMutableDictionary *f = [self deepMutable:template];
-        [f setObject:name forKey:@"displayName"];
-        if ([f objectForKey:@"iconLists"]) {
-            [f setObject:@[entries] forKey:@"iconLists"];
-        } else {
-            [f setObject:entries forKey:@"iconList"];
-        }
-        return f;
-    }
+    // listType 值:优先照抄真机模板(有的版本是数字),否则用 "folder"。
+    id listType = @"folder";
+    id templateListType = [template objectForKey:@"listType"];
+    if (templateListType) listType = templateListType;
+    [folder setObject:listType forKey:@"listType"];
 
-    // 没有原生文件夹模板:同时写 iconList / iconLists 兼容不同 iOS 版本。
-    [folder setObject:@"folder" forKey:@"listType"];
+    // 名字写全所有SpringBoard可能读取的键,值一律为设置面板里的名字。
     [folder setObject:name forKey:@"displayName"];
+    [folder setObject:name forKey:@"name"];
+    [folder setObject:name forKey:@"folderName"];
+    [folder setObject:name forKey:@"title"];
+
+    // 列表键:iconList / iconLists 同时写,兼容真机不同版本。
     [folder setObject:entries forKey:@"iconList"];
     [folder setObject:@[entries] forKey:@"iconLists"];
     return folder;
@@ -254,6 +255,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     // 文件夹放第一页末尾。
     NSMutableArray *firstPage = [pages objectAtIndex:0];
     NSUInteger inserted = 0;
+    NSMutableArray *writtenFolders = [NSMutableArray array];   // 诊断:实际写入的文件夹结构
     for (NSDictionary *f in folders) {
         NSString *name = [f objectForKey:@"name"] ?: @"未命名";
         NSArray *apps = [f objectForKey:@"apps"] ?: @[];
@@ -264,6 +266,14 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                    appEntriesAreDict:appDict];
         [firstPage addObject:folder];
         inserted++;
+        // 诊断只记键名和名字,不记整棵 app 树(太大)。
+        NSMutableDictionary *sum = [NSMutableDictionary dictionary];
+        [sum setObject:name forKey:@"requestedName"];
+        [sum setObject:[folder objectForKey:@"displayName"] ?: @"" forKey:@"displayName"];
+        [sum setObject:[folder objectForKey:@"name"] ?: @"" forKey:@"name"];
+        [sum setObject:[[folder allKeys] sortedArrayUsingSelector:@selector(compare:)] forKey:@"keys"];
+        [sum setObject:@(apps.count) forKey:@"appCount"];
+        [writtenFolders addObject:sum];
     }
 
     // 按原格式写回(binary plist)。
@@ -275,6 +285,8 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     if (out) ok = [out writeToFile:path atomically:YES];
 
     [diag setObject:@(ok) forKey:@"success"];
+    [diag setObject:writtenFolders forKey:@"writtenFolders"];
+    [diag setObject:(folderTemplate ? [folderTemplate allKeys] : @[]) forKey:@"nativeTemplateKeys"];
     [diag setObject:@(folders.count) forKey:@"folderCount"];
     [diag setObject:@(inserted) forKey:@"inserted"];
     [diag setObject:@(removed) forKey:@"removedFromHome"];
