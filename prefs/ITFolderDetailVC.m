@@ -33,46 +33,72 @@
 
 #pragma mark - 桌面图标清单(iconState) — 唯一权威数据源
 
-// iconState 里元素有两种: 字符串=bundleID; 字典=文件夹(listType=folder,list=子项) 或 {bundleIdentifier:...}
+// bundleID 判据: 含 "." 且不含空格(排除 displayName/listType 这类字符串)
+- (BOOL)looksLikeBundleID:(NSString *)s {
+    if (![s isKindOfClass:[NSString class]] || !s.length) return NO;
+    if ([s rangeOfString:@" "].location != NSNotFound) return NO;
+    return [s rangeOfString:@"."].location != NSNotFound;
+}
+
+// 通用递归: 遍历 iconState 所有层级,收集形如 bundleID 的字符串。
+// iconState 结构随版本变化(iconLists/buttonBar/list/expectedIconLists 等),不依赖具体键名。
 - (void)collectBundleIDsFrom:(id)node into:(NSMutableSet *)set {
     if ([node isKindOfClass:[NSString class]]) {
-        if ([node length]) [set addObject:node];
+        if ([self looksLikeBundleID:node]) [set addObject:node];
     } else if ([node isKindOfClass:[NSArray class]]) {
         for (id item in (NSArray *)node) [self collectBundleIDsFrom:item into:set];
     } else if ([node isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *d = (NSDictionary *)node;
-        NSString *bid = [d objectForKey:@"bundleIdentifier"] ?: [d objectForKey:@"bundleID"];
-        if ([bid isKindOfClass:[NSString class]] && bid.length) [set addObject:bid];
-        id sub = [d objectForKey:@"list"];   // 文件夹内嵌图标
-        if (sub) [self collectBundleIDsFrom:sub into:set];
+        for (id val in ((NSDictionary *)node).allValues) {
+            [self collectBundleIDsFrom:val into:set];
+        }
     }
 }
 
-// 读 iconState,拿到桌面上真实存在的 bundleID 集合。读不到返回 nil(走回退)。
+// 读桌面图标清单。大小写不敏感扫描目录,兼容 IconState/iconState 各种写法。读不到返回 nil。
 - (NSSet *)homeScreenBundleIDs {
-    NSArray *paths = @[
-        @"/var/mobile/Library/SpringBoard/iconState.plist",
-        @"/private/var/mobile/Library/SpringBoard/iconState.plist"
-    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
     NSDictionary *state = nil;
-    for (NSString *p in paths) {
-        NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
-        if (d && ([d objectForKey:@"iconLists"] || [d objectForKey:@"buttonBar"])) {
-            state = d;
-            break;
+    NSString *foundPath = nil;
+
+    // 1) 扫描目录下所有含 "iconstate"(忽略大小写)的 plist
+    NSArray *dirs = @[
+        @"/var/mobile/Library/SpringBoard",
+        @"/private/var/mobile/Library/SpringBoard",
+        @"/var/mobile/Library/Preferences"
+    ];
+    for (NSString *dir in dirs) {
+        NSArray *files = [fm contentsOfDirectoryAtPath:dir error:nil];
+        for (NSString *file in files) {
+            if ([[file lowercaseString] rangeOfString:@"iconstate"].location == NSNotFound) continue;
+            NSString *full = [dir stringByAppendingPathComponent:file];
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:full];
+            if (d) { state = d; foundPath = full; break; }
         }
+        if (state) break;
     }
-    // 备选: com.apple.springboard.plist 里的 iconState 键
+
+    // 2) com.apple.springboard.plist 里的 iconState 键(键名忽略大小写)
     if (!state) {
         NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
-        NSDictionary *inner = [sb objectForKey:@"iconState"];
-        if ([inner isKindOfClass:[NSDictionary class]]) state = inner;
+        for (NSString *key in sb) {
+            if ([[key lowercaseString] isEqualToString:@"iconstate"] &&
+                [sb[key] isKindOfClass:[NSDictionary class]]) {
+                state = sb[key]; foundPath = key; break;
+            }
+        }
     }
     if (!state) return nil;
 
     NSMutableSet *set = [NSMutableSet set];
-    [self collectBundleIDsFrom:[state objectForKey:@"buttonBar"] into:set];
-    [self collectBundleIDsFrom:[state objectForKey:@"iconLists"] into:set];
+    [self collectBundleIDsFrom:state into:set];
+
+    // 诊断: 把找到的路径 + 解析条数写到文件,便于排查
+    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+    [diag setObject:(foundPath ?: @"unknown") forKey:@"foundPath"];
+    [diag setObject:@(set.count) forKey:@"bundleCount"];
+    [diag setObject:[set sortedArrayUsingSelector:@selector(compare:)] forKey:@"bundleIDs"];
+    [diag writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.debug.plist" atomically:YES];
+
     return set.count ? set : nil;
 }
 
