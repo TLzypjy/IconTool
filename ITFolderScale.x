@@ -8,7 +8,16 @@ static void ITMark(NSString *key) {
     @synchronized(status) {
         if (!status || status[key]) return;
         status[key] = @YES;
-        [status writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.grid.debug.plist" atomically:YES];
+        static BOOL pending;
+        if (pending) return;
+        pending = YES;
+        static dispatch_queue_t queue;
+        if (!queue) queue = dispatch_queue_create("com.ishii.icontool.grid.log", DISPATCH_QUEUE_SERIAL);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
+            NSDictionary *snapshot;
+            @synchronized(status) { snapshot = [status copy]; pending = NO; }
+            [snapshot writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.grid.debug.plist" atomically:YES];
+        });
     }
 }
 @interface SBIconListGridLayoutConfiguration : NSObject
@@ -45,32 +54,45 @@ static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
 static BOOL ITFolderLocation(id loc) {
     return [loc isEqual:@"SBIconLocationFolder"] || [loc isEqual:@"SBIconLocationFloatyFolder"] || [loc isEqual:@"Folder"] || [loc isEqual:@"FloatyFolder"];
 }
-static char ITReplacement, ITOriginal;
+static _Thread_local BOOL ITBuildingFolder;
+%group ITBuildGrid
+%hook SBHDefaultIconListLayoutProvider
+- (id)makeLayoutForIconLocation:(id)location {
+    BOOL previous = ITBuildingFolder;
+    ITBuildingFolder = ITFolderLocation(location);
+    @try { return %orig; }
+    @finally { ITBuildingFolder = previous; }
+}
+%end
+%hook SBIconListGridLayout
+- (instancetype)initWithLayoutConfiguration:(id)configuration {
+    if (ITBuildingFolder) {
+        ITConfigure(configuration);
+        ITMark(@"gridAtInit");
+    }
+    return %orig;
+}
+%end
+%end
+static char ITChecked;
 %group ITFolderLayout
 %hook SBHDefaultIconListLayoutProvider
 - (id)layoutForIconLocation:(id)location {
     ITLayoutAPI *layout = %orig;
     if (!ITFolderLocation(location) || ![layout respondsToSelector:@selector(layoutConfiguration)]) return layout;
+    if (objc_getAssociatedObject(layout, &ITChecked)) return layout;
     SBIconListGridLayoutConfiguration *c = [layout layoutConfiguration];
     if (![c respondsToSelector:@selector(numberOfPortraitColumns)] || ![c respondsToSelector:@selector(numberOfPortraitRows)]) return layout;
+    objc_setAssociatedObject(layout, &ITChecked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x == (NSUInteger)grid.x && y == (NSUInteger)grid.y) { ITMark(@"gridMatched"); return layout; }
     ITMark([NSString stringWithFormat:@"provider_%lux%lu", (unsigned long)x, (unsigned long)y]);
-    if (![layout isMemberOfClass:NSClassFromString(@"SBIconListGridLayout")] || ![layout respondsToSelector:@selector(initWithLayoutConfiguration:)] || ![c respondsToSelector:@selector(copyWithZone:)]) return layout;
-    @synchronized(layout) {
-        id cached = objc_getAssociatedObject(layout, &ITReplacement);
-        if (cached && objc_getAssociatedObject(layout, &ITOriginal) == c) return cached;
-        SBIconListGridLayoutConfiguration *copy = [c copy];
-        if (!copy || copy == c) return layout;
-        ITConfigure(copy);
-        ITLayoutAPI *replacement = [(ITLayoutAPI *)[[layout class] alloc] initWithLayoutConfiguration:copy];
-        SBIconListGridLayoutConfiguration *actual = replacement.layoutConfiguration;
-        if (actual.numberOfPortraitColumns != (NSUInteger)grid.x || actual.numberOfPortraitRows != (NSUInteger)grid.y) return layout;
-        objc_setAssociatedObject(layout, &ITOriginal, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(layout, &ITReplacement, replacement, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        ITMark(@"folderLayoutReplaced");
-        return replacement;
-    }
+    ITMark(NSStringFromClass([layout class]));
+    ITConfigure(c);
+    SBIconListGridLayoutConfiguration *actual = [layout layoutConfiguration];
+    if (actual.numberOfPortraitColumns == (NSUInteger)grid.x && actual.numberOfPortraitRows == (NSUInteger)grid.y) ITMark(@"gridReadbackMatched");
+    else ITMark(@"gridReadbackMismatch");
+    return layout;
 }
 %end
 %end
@@ -91,26 +113,12 @@ static BOOL ITInFolder(SBIconView *v) {
     return NO;
 }
 
-%hook SBIconView
-- (void)layoutSubviews {
-    %orig;
-    BOOL inside = ITInFolder(self);
-    NSString *loc = [self respondsToSelector:@selector(location)] ? [self location] : nil;
-    BOOL root = [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] || [loc isEqual:@"Root"];
-    BOOL dock = [loc isKindOfClass:NSString.class] && [loc containsString:@"Dock"];
-    for (UIView *p = self.superview; p; p = p.superview) {
-        if ([p isKindOfClass:NSClassFromString(@"SBDockIconListView")] || [p isKindOfClass:NSClassFromString(@"SBFloatingDockView")]) dock = YES;
-        if ([p isKindOfClass:NSClassFromString(@"SBRootIconListView")]) root = YES;
-    }
-    BOOL cover = root && !inside && [self respondsToSelector:@selector(icon)] && [[self icon] isKindOfClass:NSClassFromString(@"SBFolderIcon")];
-    if (inside && [loc isKindOfClass:NSString.class]) ITMark([@"inside_" stringByAppendingString:loc]);
-    // 整个图标视图统一变换，避免单独缩小图片后留下原尺寸的底框。
-    UIView *image = self;
+static void ITResize(UIView *image, BOOL enabled, NSString *key) {
     NSValue *previous = objc_getAssociatedObject(image, &ITApplied);
     CGAffineTransform base = image.transform;
     BOOL ours = previous && CGAffineTransformEqualToTransform(base, previous.CGAffineTransformValue);
     if (ours) base = [objc_getAssociatedObject(image, &ITBase) CGAffineTransformValue];
-    if (dock || (!inside && !cover) || ITScale == 1.0) {
+    if (!enabled || ITScale == 1.0) {
         if (ours) image.transform = base;
         if (previous) {
             objc_setAssociatedObject(image, &ITApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -122,9 +130,35 @@ static BOOL ITInFolder(SBIconView *v) {
     CGAffineTransform scaled = CGAffineTransformScale(base, ITScale, ITScale);
     objc_setAssociatedObject(image, &ITBase, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(image, &ITApplied, [NSValue valueWithCGAffineTransform:scaled], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    image.transform = scaled;
-    ITMark(cover ? @"coverScaled" : @"wholeIconScaled");
+    [UIView performWithoutAnimation:^{ image.transform = scaled; }];
+    ITMark(key);
 }
+%hook SBIconView
+- (void)layoutSubviews {
+    %orig;
+    BOOL inside = ITInFolder(self);
+    if (inside || objc_getAssociatedObject(self, &ITApplied)) ITResize(self, inside, @"wholeIconScaled");
+}
+%end
+
+@interface _SBIconGridWrapperView : UIImageView @end
+%group ITMiniGrid
+%hook _SBIconGridWrapperView
+- (void)layoutSubviews {
+    %orig;
+    BOOL onDesktop = NO;
+    for (UIView *v = self.superview; v; v = v.superview) {
+        if ([v isKindOfClass:NSClassFromString(@"SBIconView")]) {
+            SBIconView *host = (SBIconView *)v;
+            NSString *loc = [host respondsToSelector:@selector(location)] ? host.location : nil;
+            onDesktop = [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] || [loc isEqual:@"Root"];
+        }
+        if ([v isKindOfClass:NSClassFromString(@"SBDockIconListView")] || [v isKindOfClass:NSClassFromString(@"SBFloatingDockView")]) { onDesktop = NO; break; }
+        if ([v isKindOfClass:NSClassFromString(@"SBRootIconListView")]) { onDesktop = YES; break; }
+    }
+    ITResize(self, onDesktop, @"previewGridScaled");
+}
+%end
 %end
 
 %ctor {
@@ -146,10 +180,18 @@ static BOOL ITInFolder(SBIconView *v) {
         }
         ITScale = grid.percent / 100.0;
         if ((prefs[@"folderX"] || prefs[@"folderY"]) && [provider instancesRespondToSelector:@selector(layoutForIconLocation:)]) {
+            if ([provider instancesRespondToSelector:@selector(makeLayoutForIconLocation:)] && [NSClassFromString(@"SBIconListGridLayout") instancesRespondToSelector:@selector(initWithLayoutConfiguration:)]) {
+                %init(ITBuildGrid);
+                ITMark(@"gridBuilderAvailable");
+            }
             %init(ITFolderLayout);
             ITMark(@"layoutProviderAvailable");
         }
-        if (grid.percent != 100 || prefs[@"folderX"] || prefs[@"folderY"]) {
+        if (grid.percent != 100) {
+            if (NSClassFromString(@"_SBIconGridWrapperView")) {
+                %init(ITMiniGrid);
+                ITMark(@"miniGridAvailable");
+            }
             %init;
         }
     }

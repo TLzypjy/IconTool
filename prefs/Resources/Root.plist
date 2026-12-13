@@ -33,7 +33,7 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>布局大小</string>
-			<key>footerText</key><string>X 为列数，Y 为行数。拖动自动保存，点右上角「应用」后生效。大小同时调整桌面文件夹封面和打开后的图标。</string>
+			<key>footerText</key><string>X 为列数，Y 为行数。拖动自动保存，点右上角「应用」后生效。只缩放封面内的缩略图和展开后的应用图标，文件夹外框大小不变。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
