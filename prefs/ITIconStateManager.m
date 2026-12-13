@@ -596,6 +596,18 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         }
     }
     if (expected && ![(state[@"buttonBar"] ?: @[]) isEqual:(expected[@"buttonBar"] ?: @[])]) return NO;
+    if (plan) {
+        NSUInteger actualCount = 0;
+        for (NSArray *page in pages) {
+            for (id icon in page) if ([self isFolderEntry:icon]) actualCount++;
+        }
+        diag[@"desktopFolderCount"] = @(actualCount);
+        if (actualCount != plan.count) {
+            diag[@"error"] = @"RESIDUAL_DESKTOP_FOLDER";
+            [diag writeToFile:kDiagPath atomically:YES];
+            return NO;
+        }
+    }
     diag[@"pageSlotsUsed"] = usage;
     [state setObject:pages forKey:@"iconLists"];
     NSUInteger inserted = folderEntries.count;
@@ -657,7 +669,8 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         }
         if ([x isKindOfClass:NSDictionary.class] && (x[@"gridSize"] || x[@"widgetIdentifier"] || x[@"elementType"])) continue;
         NSString *bid = [self bundleIDOfEntry:x];
-        if ([bid containsString:@"."] && ![bid hasPrefix:@"com.apple.webclip"]) [out addObject:bid];
+        // 图标容器里的字符串也可能是短名称或 Web Clip 的不透明标识。
+        if (bid.length) [out addObject:bid];
     }
 }
 

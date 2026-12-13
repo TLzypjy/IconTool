@@ -93,8 +93,36 @@ int main(void) { @autoreleasepool {
         NSDictionary *out = [NSDictionary dictionaryWithContentsOfFile:path];
         assert([out[@"buttonBar"] isEqual:dock] && [out[@"iconLists"][0][0] isEqual:widget]);
         NSMutableSet *seen = [NSMutableSet set];
-        for (NSArray *page2 in out[@"iconLists"]) for (NSDictionary *x in page2) for (NSArray *sub in x[@"iconLists"]) [seen addObjectsFromArray:sub];
+        int actualCount = 0;
+        for (NSArray *page2 in out[@"iconLists"]) for (NSDictionary *x in page2) if (x[@"iconLists"]) {
+            actualCount++;
+            for (NSArray *sub in x[@"iconLists"]) [seen addObjectsFromArray:sub];
+        }
+        assert(actualCount == n);
         assert(seen.count==42 && ![seen containsObject:@"com.dock.app"] && ![seen containsObject:@"com.apple.phone"]);
     }
     NSLog(@"PASS auto organize 2-12, Dock folder, widget, native folders and repeated application");
+    NSMutableArray *nine = [NSMutableArray arrayWithObject:widget];
+    NSArray *extra = @[@"ShortID",@"0123456789ABCDEF0123456789ABCDEF",@"clipTwo",@"clipThree",@"com.apple.webclip.test"];
+    for (int k=0;k<9;k++) {
+        NSArray *members = k<6 ? @[pool[k]] : (k==6 ? @[extra[0]] : (k==7 ? @[extra[1],extra[2],extra[3]] : @[extra[4]]));
+        [nine addObject:@{@"listType":@"folder",@"uniqueIdentifier":NSUUID.UUID.UUIDString,@"iconLists":@[members]}];
+    }
+    NSDictionary *fixture = @{@"buttonBar":dock,@"iconLists":@[[nine subarrayWithRange:NSMakeRange(0,9)],@[nine.lastObject]]};
+    assert([fixture writeToFile:path atomically:YES]);
+    for (int n=2;n<=11;n++) {
+        NSDictionary *plan = [LayoutTest organizationPlan:n labels:@{}];
+        assert([plan[@"total"] intValue]==11 && ![LayoutTest commitPlan:plan]);
+        NSDictionary *out = [NSDictionary dictionaryWithContentsOfFile:path];
+        assert([out[@"buttonBar"] isEqual:dock] && [out[@"iconLists"][0][0] isEqual:widget]);
+        int actual=0;
+        NSCountedSet *members = [[NSCountedSet alloc] init];
+        for (NSArray *p in out[@"iconLists"]) for (NSDictionary *x in p) if (x[@"iconLists"]) {
+            actual++;
+            for (NSArray *sub in x[@"iconLists"]) for (NSString *bid in sub) [members addObject:bid];
+        }
+        assert(actual==n && members.count==11);
+        for (NSString *bid in extra) assert([members countForObject:bid]==1);
+    }
+    NSLog(@"PASS opaque icons and actual desktop folder totals");
 } return 0; }
