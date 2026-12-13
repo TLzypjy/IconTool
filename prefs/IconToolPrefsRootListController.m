@@ -14,6 +14,12 @@ extern char **environ;
 // 数据改动走 ITPrefsManager 类方法,UI 刷新与弹窗通过通知交回活的 controller。
 static NSString *const kITFoldersDidChange = @"com.ishii.icontool.foldersDidChange";
 static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
+static NSString *const kITNavDiag         = @"/var/mobile/Library/Preferences/com.ishii.icontool.nav.debug.plist";
+
+// 我们自己的 specifier 缓存(关联对象),绝不碰 PSListController 私有 ivar _specifiers。
+// 缓存带 folders 指纹:数据一变自动重建,reload 时真正插入新的文件夹行。
+static char kITSpecArrayKey;
+static char kITSpecFingerprintKey;
 
 @implementation IconToolPrefsRootListController
 
@@ -28,13 +34,31 @@ static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+// 指纹:文件夹数据一变就变,用于判断缓存是否过期。
+- (NSString *)it_foldersFingerprint {
+    NSArray *folders = [ITPrefsManager folders];
+    NSMutableString *fp = [NSMutableString string];
+    for (NSDictionary *f in folders) {
+        if (![f isKindOfClass:[NSDictionary class]]) continue;
+        [fp appendFormat:@"%@:%@|", [f objectForKey:@"name"] ?: @"", [[f objectForKey:@"apps"] description] ?: @""];
+    }
+    return fp;
+}
+
+// 完全用关联对象缓存 specifier,不读写 PSListController 私有 ivar _specifiers。
+// 之前直接写 _specifiers=nil 会写坏对象内存导致闪退,这是根本原因。
 - (NSArray *)specifiers {
-    if (!_specifiers) {
+    NSArray *cached = objc_getAssociatedObject(self, &kITSpecArrayKey);
+    NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
+    NSString *fp = [self it_foldersFingerprint];
+    if (!cached || ![cachedFP isEqualToString:fp]) {
         NSMutableArray *base = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
         [self insertFolderSpecifiersInto:base];
-        _specifiers = base;
+        objc_setAssociatedObject(self, &kITSpecArrayKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &kITSpecFingerprintKey, fp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        cached = base;
     }
-    return _specifiers;
+    return cached;
 }
 
 #pragma mark - 动态文件夹行
@@ -77,6 +101,10 @@ static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
 // 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
 // 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
 - (void)it_refreshFolderRows {
+    // 清掉我们自己的缓存,强制 specifiers getter 重新生成文件夹行。
+    // 不写 PSListController 私有 ivar,避免再次写坏对象内存。
+    objc_setAssociatedObject(self, &kITSpecArrayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &kITSpecFingerprintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self reloadSpecifiers];
 }
 
@@ -87,12 +115,47 @@ static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
     NSString *name = [NSString stringWithFormat:@"文件夹%lu", (unsigned long)(folders.count + 1)];
     [ITPrefsManager addFolderNamed:name];
     [self it_refreshFolderRows];
+
+    // 诊断:记录创建后的真实文件夹列表
+    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+    [diag setObject:@"createFolder" forKey:@"event"];
+    [diag setObject:name forKey:@"newName"];
+    [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
+    [diag writeToFile:kITNavDiag atomically:YES];
 }
 
 - (void)openFolder:(PSSpecifier *)specifier {
-    NSUInteger index = [[specifier propertyForKey:@"folderIndex"] unsignedIntegerValue];
     NSString *name = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
-    ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderIndex:index name:name];
+    NSArray *folders = [ITPrefsManager folders];
+
+    // 以文件夹名反查真实 index 为准。specifier 上缓存的 folderIndex 可能因
+    // reloadSpecifiers 重建后与当前数据错位,导致点文件夹2仍打开文件夹1。
+    NSUInteger index = NSNotFound;
+    for (NSUInteger i = 0; i < folders.count; i++) {
+        NSDictionary *f = folders[i];
+        if (![f isKindOfClass:[NSDictionary class]]) continue;
+        NSString *n = [f objectForKey:@"name"] ?: @"";
+        if ([n isEqualToString:name]) { index = i; break; }
+    }
+    // 名字没匹配上才退回 specifier 里存的 index
+    if (index == NSNotFound) {
+        index = [[specifier propertyForKey:@"folderIndex"] unsignedIntegerValue];
+    }
+    if (index >= folders.count) return;  // 越界保护
+
+    NSString *realName = [[folders[index] objectForKey:@"name"] ?: name copy];
+
+    // 诊断:记录点击的名字、反查到的 index、真实文件夹列表
+    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+    [diag setObject:@"openFolder" forKey:@"event"];
+    [diag setObject:name forKey:@"clickedName"];
+    [diag setObject:@(index) forKey:@"resolvedIndex"];
+    [diag setObject:[[specifier propertyForKey:@"folderIndex"] ?: @(-1) description] forKey:@"specifierIndex"];
+    [diag setObject:folders forKey:@"foldersNow"];
+    [diag setObject:[NSDate date] forKey:@"time"];
+    [diag writeToFile:kITNavDiag atomically:YES];
+
+    ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderIndex:index name:realName];
     [self.navigationController pushViewController:detail animated:YES];
 }
 
