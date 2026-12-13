@@ -140,16 +140,16 @@
     self.tableView.tableHeaderView = self.searchBar;
 
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
-        initWithTitle:@"排序" style:UIBarButtonItemStylePlain
+        initWithTitle:@"编辑" style:UIBarButtonItemStylePlain
         target:self action:@selector(toggleEdit:)];
-    // 默认不进编辑态,视图更干净;点"排序"才出现拖动把手/删除
+    // 默认不显示删除/排序标志,点"编辑"才进入编辑态(红删除 + 排序把手),再点"完成"退出
     [self.tableView setEditing:NO animated:NO];
 }
 
 - (void)toggleEdit:(id)sender {
     BOOL editing = !self.tableView.editing;
     [self.tableView setEditing:editing animated:YES];
-    self.navigationItem.rightBarButtonItem.title = editing ? @"完成" : @"排序";
+    self.navigationItem.rightBarButtonItem.title = editing ? @"完成" : @"编辑";
 }
 
 - (void)persist {
