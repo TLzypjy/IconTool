@@ -79,6 +79,70 @@ extern char **environ;
     [self.navigationController pushViewController:detail animated:YES];
 }
 
+#pragma mark - 文件夹行左滑: 删除 / 重命名
+
+// 只有动态插入的文件夹行带 folderIndex 属性,其它行不参与左滑
+- (BOOL)isFolderSpecifierAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    return (spec && [spec propertyForKey:@"folderIndex"] != nil);
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    return [self isFolderSpecifierAtIndexPath:indexPath];
+}
+
+- (NSArray<UITableViewRowAction *> *)tableView:(UITableView *)tableView editActionsForRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return @[];
+    NSUInteger index = [[spec propertyForKey:@"folderIndex"] unsignedIntegerValue];
+
+    __weak typeof(self) weakSelf = self;
+    // 数组第一个显示在最右侧: 删除(红)在最右,重命名(蓝)在左
+    UITableViewRowAction *deleteAction =
+        [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleDestructive
+                                           title:@"删除"
+                                         handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
+                                             [weakSelf deleteFolderAtIndex:index];
+                                         }];
+    UITableViewRowAction *renameAction =
+        [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleNormal
+                                           title:@"重命名"
+                                         handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
+                                             [weakSelf renameFolderAtIndex:index];
+                                         }];
+    renameAction.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
+
+    return @[deleteAction, renameAction];
+}
+
+- (void)deleteFolderAtIndex:(NSUInteger)index {
+    [ITPrefsManager removeFolderAtIndex:index];
+    [self it_refreshFolderRows];
+}
+
+- (void)renameFolderAtIndex:(NSUInteger)index {
+    NSArray *folders = [ITPrefsManager folders];
+    if (index >= folders.count) return;
+    NSString *old = [folders[index] objectForKey:@"name"] ?: @"";
+
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名文件夹"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = old;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *newName = alert.textFields.firstObject.text;
+        if (newName.length) {
+            [ITPrefsManager renameFolderAtIndex:index to:newName];
+            [weakSelf it_refreshFolderRows];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 #pragma mark - 占位(其余功能)
 
 - (void)placeholderAction:(PSSpecifier *)specifier {

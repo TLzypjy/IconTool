@@ -24,30 +24,6 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>选择图标存入文件夹</string>
-			<key>action</key>
-			<string>placeholderAction:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>文件夹内图标排序</string>
-			<key>action</key>
-			<string>placeholderAction:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>重命名文件夹</string>
-			<key>action</key>
-			<string>placeholderAction:</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>备份与恢复</string>
