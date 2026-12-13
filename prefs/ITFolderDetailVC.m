@@ -67,7 +67,7 @@
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
-    self.visible = self.allBundleIDs;
+    self.visible = [self availableApps];
 }
 
 - (UIImage *)iconForBundleID:(NSString *)bid {
@@ -75,9 +75,29 @@
     if (cached) return cached;
     UIImage *img = [UIImage _applicationIconImageForBundleIdentifier:bid format:10 scale:[UIScreen mainScreen].scale];
     if (img) {
-        [self.iconCache setObject:img forKey:bid];
+        // 缩小到 32pt,按屏幕 scale 渲染保持清晰
+        CGSize target = CGSizeMake(32, 32);
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+        fmt.scale = [UIScreen mainScreen].scale;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target format:fmt];
+        UIImage *small = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [img drawInRect:CGRectMake(0, 0, target.width, target.height)];
+        }];
+        [self.iconCache setObject:small forKey:bid];
+        img = small;
     }
     return img;
+}
+
+// 底部"所有应用"只显示未加入的
+- (NSArray *)availableApps {
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *bid in self.allBundleIDs) {
+        if (![self.selected containsObject:bid]) {
+            [result addObject:bid];
+        }
+    }
+    return result;
 }
 
 - (NSString *)displayNameFor:(NSString *)bid {
@@ -87,11 +107,12 @@
 #pragma mark - 搜索过滤
 
 - (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    NSArray *pool = [self availableApps];
     if (searchText.length == 0) {
-        self.visible = self.allBundleIDs;
+        self.visible = pool;
     } else {
         NSMutableArray *result = [NSMutableArray array];
-        for (NSString *bid in self.allBundleIDs) {
+        for (NSString *bid in pool) {
             NSString *nm = [self displayNameFor:bid];
             if ([nm rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound ||
                 [bid rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound) {
@@ -121,7 +142,8 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"排序" style:UIBarButtonItemStylePlain
         target:self action:@selector(toggleEdit:)];
-    [self.tableView setEditing:YES animated:NO];
+    // 默认不进编辑态,视图更干净;点"排序"才出现拖动把手/删除
+    [self.tableView setEditing:NO animated:NO];
 }
 
 - (void)toggleEdit:(id)sender {
@@ -146,7 +168,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"已加入(拖动排序 / 左滑移除)";
-    return @"所有应用(点击行或开关加入文件夹)";
+    return @"所有应用(点击加入文件夹)";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -168,31 +190,9 @@
     cell.detailTextLabel.text = bid;
     cell.imageView.image = [self iconForBundleID:bid];
     cell.showsReorderControl = isSelectedSection;
-
-    // 右侧开关: 是否在该文件夹
-    UISwitch *sw = [[UISwitch alloc] init];
-    sw.on = [self.selected containsObject:bid];
-    objc_setAssociatedObject(sw, "it_bid", bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-    cell.accessoryView = sw;
+    cell.accessoryView = nil;
 
     return cell;
-}
-
-#pragma mark - 开关: 加入 / 移除
-
-- (void)switchChanged:(UISwitch *)sender {
-    NSString *bid = objc_getAssociatedObject(sender, "it_bid");
-    if (!bid.length) return;
-    if (sender.on) {
-        if (![self.selected containsObject:bid]) {
-            [self.selected addObject:bid];
-        }
-    } else {
-        [self.selected removeObject:bid];
-    }
-    [self persist];
-    [self.tableView reloadData];
 }
 
 #pragma mark - 编辑: 只允许第 0 段拖动 / 删除
