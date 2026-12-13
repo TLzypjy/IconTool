@@ -25,6 +25,7 @@ extern char **environ;
     NSArray *folders = [ITPrefsManager folders];
     if (folders.count == 0) return;
 
+    // 定位"创建文件夹"行,文件夹行插到它上面(即列表最前)
     NSUInteger anchor = NSNotFound;
     for (NSUInteger i = 0; i < specs.count; i++) {
         PSSpecifier *s = specs[i];
@@ -33,22 +34,23 @@ extern char **environ;
             break;
         }
     }
-    if (anchor == NSNotFound) anchor = specs.count - 1;
+    if (anchor == NSNotFound) anchor = 1;
 
     for (NSUInteger idx = 0; idx < folders.count; idx++) {
         NSDictionary *folder = folders[idx];
         NSString *name = [folder objectForKey:@"name"] ?: @"未命名";
+        // PSButtonCell = 设置里蓝色字样式; 用系统标准 action 分发才能响应点击
         PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
                                                            target:self
                                                               set:NULL
                                                               get:NULL
                                                            detail:Nil
-                                                             cell:PSLinkCell
+                                                             cell:PSButtonCell
                                                              edit:Nil];
+        spec->action = @selector(openFolder:);
         [spec setProperty:@(idx) forKey:@"folderIndex"];
         [spec setProperty:name forKey:@"folderName"];
-        objc_setAssociatedObject(spec, "openFolder", @YES, OBJC_ASSOCIATION_RETAIN);
-        [specs insertObject:spec atIndex:(anchor + 1 + idx)];
+        [specs insertObject:spec atIndex:(anchor + idx)];
     }
 }
 
@@ -75,17 +77,6 @@ extern char **environ;
     NSString *name = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
     ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderIndex:index name:name];
     [self.navigationController pushViewController:detail animated:YES];
-}
-
-#pragma mark - 动态行点击分发
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if (spec && objc_getAssociatedObject(spec, "openFolder")) {
-        [self openFolder:spec];
-        return;
-    }
-    [super tableView:tableView didSelectRowAtIndexPath:indexPath];
 }
 
 #pragma mark - 占位(其余功能)
