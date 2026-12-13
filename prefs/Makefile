@@ -7,6 +7,7 @@ BUNDLE_NAME = IconToolPrefs
 
 IconToolPrefs_FILES = IconToolPrefsRootListController.m
 IconToolPrefs_CFLAGS = -fobjc-arc
+IconToolPrefs_LDFLAGS = -Wl,-undefined,dynamic_lookup
 IconToolPrefs_INSTALL_PATH = /Library/PreferenceBundles
 
 include $(THEOS_MAKE_PATH)/bundle.mk
