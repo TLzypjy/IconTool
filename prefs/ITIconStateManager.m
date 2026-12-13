@@ -728,10 +728,23 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [groups addObject:[@{@"name":name,@"apps":[[members subarrayWithRange:range] mutableCopy]} mutableCopy]];
         [members removeObjectsInRange:range];
     }
-    NSUInteger serial = 0;
+    // 分组完成后统一命名，不改变合并顺序或应用归属。
+    NSArray *alternates = @[@"综合应用", @"日常应用", @"实用合集", @"应用精选", @"应用天地", @"随身应用", @"应用集锦", @"应用空间", @"应用百宝", @"应用乐园", @"应用专区", @"应用收藏"];
+    NSMutableSet *used = [NSMutableSet set];
     for (NSMutableDictionary *g in groups) {
-        serial++;
-        if ([g[@"name"] length] > 12) g[@"name"] = [NSString stringWithFormat:@"综合应用 %lu",(unsigned long)serial];
+        NSString *name = [g[@"name"] componentsSeparatedByString:@" "].firstObject;
+        NSArray *parts = [name componentsSeparatedByString:@"·"];
+        if (parts.count == 2) {
+            name = [[parts[0] substringToIndex:2] stringByAppendingString:[parts[1] substringToIndex:2]];
+        } else if (parts.count > 2) name = @"综合应用";
+        if ([name isEqual:@"游戏"]) name = @"游戏娱乐";
+        if (name.length != 4 || [used containsObject:name]) {
+            for (NSString *candidate in alternates) {
+                if (![used containsObject:candidate]) { name = candidate; break; }
+            }
+        }
+        [used addObject:name];
+        g[@"name"] = name;
         g[@"id"] = NSUUID.UUID.UUIDString;
     }
     return @{@"state":state,@"groups":groups,@"total":@(apps.count)};

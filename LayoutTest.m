@@ -89,6 +89,13 @@ int main(void) { @autoreleasepool {
     for (int n=2;n<=12;n++) {
         NSDictionary *plan = [LayoutTest organizationPlan:n labels:@{pool[1]:@"微信",pool[2]:@"银行"}];
         assert([plan[@"groups"] count]==n && [plan[@"total"] intValue]==42);
+        NSMutableSet *names = [NSMutableSet set];
+        for (NSDictionary *g in plan[@"groups"]) {
+            NSString *name = g[@"name"];
+            assert(name.length == 4 && [name rangeOfString:@"^[一-龥]{4}$" options:NSRegularExpressionSearch].location == 0);
+            [names addObject:name];
+        }
+        assert(names.count == n);
         assert(![LayoutTest commitPlan:plan]);
         NSDictionary *out = [NSDictionary dictionaryWithContentsOfFile:path];
         assert([out[@"buttonBar"] isEqual:dock] && [out[@"iconLists"][0][0] isEqual:widget]);
