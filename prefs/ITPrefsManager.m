@@ -1,4 +1,5 @@
 #import "ITPrefsManager.h"
+#import "ITIconStateManager.h"
 
 // 设置面板与 SpringBoard tweak 共享的偏好文件;rootless 下用户数据目录仍是 /var/mobile
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.icontool.plist";
@@ -35,6 +36,8 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
     NSMutableDictionary *prefs = [self readPrefs];
     [prefs setObject:folders forKey:@"folders"];
     [self writePrefs:prefs];
+    // 数据已落盘,立即同步到 SpringBoard 桌面布局(只写文件;respring 由界面控制)。
+    [ITIconStateManager syncFoldersToIconState];
 }
 
 + (void)addFolderNamed:(NSString *)name {

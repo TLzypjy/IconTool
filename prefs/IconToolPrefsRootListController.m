@@ -1,6 +1,7 @@
 #import "IconToolPrefsRootListController.h"
 #import "ITPrefsManager.h"
 #import "ITFolderDetailVC.h"
+#import "ITIconStateManager.h"
 #import <Preferences/PSSpecifier.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -185,10 +186,31 @@ static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+// 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
 - (void)respringAction:(PSSpecifier *)specifier {
-    const char *argv[] = { "killall", "-9", "SpringBoard", NULL };
-    pid_t pid;
-    posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, (char *const *)argv, environ);
+    NSDictionary *info = [ITIconStateManager applyToHomeScreen];
+
+    BOOL synced = [[info objectForKey:@"sync"] boolValue];
+    NSString *title = synced ? @"已应用到桌面" : @"写入失败";
+    NSString *msg = synced
+        ? @"文件夹与选中的应用已写入桌面布局,\nSpringBoard 正在重启。"
+        : [NSString stringWithFormat:@"IconState 写入失败,桌面未改动。\n诊断: %@", info];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:msg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+// 应急:从首次同步前的备份恢复原始桌面布局。
+- (void)restoreLayoutAction:(PSSpecifier *)specifier {
+    BOOL ok = [ITIconStateManager restoreBackup];
+    NSString *title = ok ? @"已恢复原始布局" : @"恢复失败";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:ok ? @"请在弹出的提示中 Respring 生效。" : @"未找到备份文件。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end
