@@ -1,5 +1,6 @@
 #import "ITFolderDetailVC.h"
 #import "ITPrefsManager.h"
+#import "ITIconStateManager.h"
 #import <objc/runtime.h>
 
 // 图标私有 API(iPhone format=10)
@@ -73,7 +74,7 @@
         NSArray *files = [fm contentsOfDirectoryAtPath:dir error:nil];
         for (NSString *file in files) {
             NSString *lower = [file lowercaseString];
-            if ([lower rangeOfString:@"iconstate"].location == NSNotFound) continue;
+            if (![lower isEqualToString:@"iconstate.plist"]) continue;
             BOOL skip = NO;
             for (NSString *e in exclude) {
                 if ([lower rangeOfString:e].location != NSNotFound) { skip = YES; break; }
@@ -85,6 +86,11 @@
         }
     }
 
+    if (candidates.count) {
+        NSMutableSet *live = [NSMutableSet set];
+        [self collectBundleIDsFrom:candidates.firstObject[@"state"] into:live];
+        return live;
+    }
     // 2) com.apple.springboard.plist 里的 iconState 键(键名忽略大小写)
     NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
     for (NSString *key in sb) {
@@ -178,15 +184,7 @@
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
-    // 清理"已加入"里不在桌面清单的项,写回
-    NSMutableArray *cleaned = [NSMutableArray array];
-    for (NSString *bid in self.selected) {
-        if ([names objectForKey:bid]) [cleaned addObject:bid];
-    }
-    if (cleaned.count != self.selected.count) {
-        self.selected = cleaned;
-        [self persist];
-    }
+    // 名称枚举不完整时保留原成员，禁止打开详情即写回。
 }
 
 // 实时计算底部显示列表: 未加入的 + 搜索过滤
@@ -265,6 +263,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.folderName;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(it_resumeDetail:) name:UIApplicationDidBecomeActiveNotification object:nil];
 
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
     self.searchBar.placeholder = @"搜索应用";
@@ -276,6 +275,18 @@
         target:self action:@selector(toggleEdit:)];
     // 默认不显示删除/排序标志,点"编辑"才进入编辑态(红删除 + 排序把手),再点"完成"退出
     [self.tableView setEditing:NO animated:NO];
+}
+
+- (void)it_resumeDetail:(NSNotification *)note {
+    if (!self.view.window || self.navigationController.topViewController != self) return;
+    NSString *err = [ITIconStateManager pullDesktop:0];
+    NSDictionary *folder = [ITPrefsManager folderWithID:self.folderID];
+    if (err || !folder) { [self.navigationController popViewControllerAnimated:YES]; return; }
+    self.title = self.folderName = folder[@"name"];
+    self.selected = [folder[@"apps"] mutableCopy];
+    self.otherFolderBids = [ITPrefsManager bundleIDsInOtherFoldersExceptID:self.folderID];
+    [self loadInstalledApps];
+    [self.tableView reloadData];
 }
 
 - (void)toggleEdit:(id)sender {

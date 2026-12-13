@@ -15,6 +15,7 @@ static NSString *dir;
 @interface LayoutTest : ITIconStateManager @end
 @implementation LayoutTest
 + (NSString *)springBoardDir { return dir; }
++ (NSString *)syncPrefsPath { return [dir stringByAppendingPathComponent:@"prefs.plist"]; }
 @end
 int main(void) { @autoreleasepool {
     dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -51,4 +52,33 @@ int main(void) { @autoreleasepool {
         }
     }
     NSLog(@"PASS 30 folders x 2, native same-name folder preserved, 5th and 6th pages verified");
+    NSString *prefs = [LayoutTest syncPrefsPath];
+    assert([@{@"folders":folders} writeToFile:prefs atomically:YES]);
+    assert(![LayoutTest pullDesktop:0]);
+    NSMutableDictionary *live = [NSMutableDictionary dictionaryWithContentsOfFile:path];
+    NSMutableArray *lists = [live[@"iconLists"] mutableCopy];
+    NSMutableArray *page = [lists[4] mutableCopy];
+    NSMutableDictionary *first = [page[0] mutableCopy];
+    first[@"displayName"] = @"新名字";
+    first[@"iconLists"] = @[@[pool[1]],@[pool[0]]];
+    page[0] = first; [page removeObjectAtIndex:1]; lists[4] = page; live[@"iconLists"] = lists;
+    assert([live writeToFile:path atomically:YES]);
+    assert(![LayoutTest pullDesktop:0]);
+    NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithContentsOfFile:prefs];
+    NSArray *expected = @[pool[1],pool[0]];
+    assert([draft[@"folders"] count]==29 && [draft[@"folders"][0][@"apps"] isEqual:expected]);
+    assert([draft[@"folders"][0][@"name"] isEqual:@"新名字"]);
+    NSMutableArray *rows = [draft[@"folders"] mutableCopy];
+    NSMutableDictionary *edit = [rows[0] mutableCopy]; edit[@"name"] = @"草稿"; rows[0] = edit;
+    [rows addObject:@{@"id":@"draft",@"name":@"新建",@"apps":@[]}]; draft[@"folders"] = rows;
+    assert([draft writeToFile:prefs atomically:YES]);
+    first[@"iconLists"] = @[@[pool[0]]]; first[@"displayName"] = @"桌面";
+    assert([live writeToFile:path atomically:YES]);
+    assert([[LayoutTest pullDesktop:0] isEqual:@"CONFLICT"]);
+    assert([[NSDictionary dictionaryWithContentsOfFile:prefs] isEqual:draft]);
+    assert(![LayoutTest pullDesktop:2] && ![LayoutTest pullDesktop:0]);
+    NSArray *after = [NSDictionary dictionaryWithContentsOfFile:prefs][@"folders"];
+    assert(after.count==30 && [after[0][@"name"] isEqual:@"桌面"] && [after[0][@"apps"] count]==1);
+    assert([[NSDictionary dictionaryWithContentsOfFile:path] isEqual:live]);
+    NSLog(@"PASS desktop pull, move, rename, removal, draft and conflict");
 } return 0; }

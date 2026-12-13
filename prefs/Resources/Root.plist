@@ -12,7 +12,7 @@
 			<key>label</key>
 			<string>图标整理</string>
 			<key>footerText</key>
-			<string>选好应用后，点右上角「应用」保存布局并重启桌面。</string>
+			<string>打开设置时同步桌面上的文件夹变化。在这里修改后，点右上角「应用」写入并重启桌面。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

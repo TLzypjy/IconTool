@@ -327,6 +327,98 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return d ?: @{};
 }
 
++ (NSString *)syncPrefsPath { return [ITPrefsManager prefsPath]; }
+
+// 只跟踪已管理的 UUID。按页展开，不按名称匹配，也不读取历史备份。
++ (NSDictionary *)desktopMap:(NSDictionary *)state managed:(NSSet *)managed {
+    NSArray *pages = state[@"iconLists"];
+    if (![pages isKindOfClass:NSArray.class] || !pages.count) return nil;
+    NSMutableArray *containers = [pages mutableCopy];
+    if (state[@"buttonBar"]) [containers addObject:state[@"buttonBar"]];
+    NSMutableDictionary *map = [NSMutableDictionary dictionary];
+    for (NSArray *page in containers) {
+        if (![page isKindOfClass:NSArray.class]) return nil;
+        for (id icon in page) {
+            if (![self isFolderEntry:icon]) continue;
+            NSString *key = icon[@"uniqueIdentifier"];
+            if (![key isKindOfClass:NSString.class]) return nil;
+            if (![managed containsObject:key]) continue;
+            NSString *name = icon[@"displayName"] ?: icon[@"defaultDisplayName"];
+            if (map[key] || ![name isKindOfClass:NSString.class] || !name.length || ![icon[@"iconLists"] isKindOfClass:NSArray.class]) return nil;
+            NSMutableArray *apps = [NSMutableArray array];
+            for (NSArray *list in icon[@"iconLists"]) {
+                if (![list isKindOfClass:NSArray.class]) return nil;
+                for (id entry in list) {
+                    NSString *bid = [self bundleIDOfEntry:entry];
+                    if (!bid.length || [self isFolderEntry:entry]) return nil;
+                    [apps addObject:bid];
+                }
+            }
+            map[key] = @{@"id":key,@"name":name,@"apps":apps};
+        }
+    }
+    return map;
+}
+
++ (NSString *)pullDesktop:(NSInteger)mode {
+    NSString *path = [self syncPrefsPath];
+    NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (!old && ![NSFileManager.defaultManager fileExistsAtPath:path]) return nil;
+    NSArray *rows = old[@"folders"];
+    if (![rows isKindOfClass:NSArray.class]) return @"插件配置读取失败";
+    NSDictionary *base = old[@"desktopBaseline"];
+    if (base && ![base isKindOfClass:NSDictionary.class]) return @"同步记录异常";
+    NSMutableOrderedSet *keys = [NSMutableOrderedSet orderedSet];
+    NSMutableDictionary *local = [NSMutableDictionary dictionary];
+    for (NSDictionary *row in rows) {
+        if (![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || local[row[@"id"]]) return @"文件夹标识异常";
+        [keys addObject:row[@"id"]]; local[row[@"id"]] = row;
+    }
+    if (base) [keys addObjectsFromArray:base.allKeys];
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    NSDictionary *live = [self desktopMap:state managed:keys.set];
+    if (!live) return @"桌面布局暂不可读，请稍后重试";
+    NSMutableArray *merged = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    BOOL conflict = NO;
+    for (NSString *key in keys) {
+        NSDictionary *p = local[key], *d = live[key], *b = base[key];
+        NSDictionary *pick = p;
+        if (!base) {
+            // 旧版没有同步基线，首次差异须确认。缺失的条目可能是新建草稿。
+            if (d && ![d isEqual:p]) conflict = YES;
+        } else if (b && !d && [p isEqual:b]) {
+            pick = nil;
+        } else if (b && p && d) {
+            NSMutableDictionary *result = [p mutableCopy];
+            for (NSString *field in @[@"name",@"apps"]) {
+                if ([p[field] isEqual:b[field]]) result[field] = d[field];
+                else if (![d[field] isEqual:b[field]] && ![p[field] isEqual:d[field]]) conflict = YES;
+            }
+            pick = result;
+        } else if ((p || d) && ![p isEqual:d] && !(p && !b && !d) && !(d && !p && [d isEqual:b])) {
+            conflict = YES;
+        }
+        if (mode == 1) pick = p;
+        if (mode == 2) pick = d ?: ((!b && !d) ? p : nil);
+        if (!pick) continue;
+        for (NSString *bid in pick[@"apps"]) {
+            if ([seen containsObject:bid]) conflict = YES;
+            [seen addObject:bid];
+        }
+        [merged addObject:pick];
+    }
+    if (conflict && !mode) return @"CONFLICT";
+    NSUInteger total = 0;
+    for (NSDictionary *f in merged) total += [f[@"apps"] count];
+    if (total != seen.count) return @"应用归属重复，请检查未应用的文件夹";
+    if ([merged isEqual:rows] && [base isEqual:live]) return nil;
+    NSMutableDictionary *next = [old mutableCopy];
+    next[@"folders"] = merged; next[@"desktopBaseline"] = live;
+    if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:old] || ![[NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]] isEqual:state]) return @"布局正在变化，请重试";
+    return [next writeToFile:path atomically:YES] ? nil : @"同步记录保存失败";
+}
+
 + (BOOL)syncFoldersToIconState {
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
 
@@ -551,7 +643,13 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
 + (NSDictionary *)applyToHomeScreen {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    NSString *problem = [self pullDesktop:0];
+    if (problem) return @{@"sync":@NO,@"error":problem};
     BOOL ok = [self syncFoldersToIconState];
+    if (ok) {
+        NSString *err = [self pullDesktop:1];
+        if (err) result[@"baselineWarning"] = err;
+    }
     [result setObject:@(ok) forKey:@"sync"];
     [result addEntriesFromDictionary:[self lastSyncInfo]];
 

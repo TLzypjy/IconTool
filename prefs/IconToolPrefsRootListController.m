@@ -30,6 +30,7 @@ static char kITSpecFingerprintKey;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(it_foreground:) name:UIApplicationDidBecomeActiveNotification object:nil];
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(it_refreshFolderRows) name:kITFoldersDidChange object:nil];
     [nc addObserver:self selector:@selector(it_requestRename:) name:kITRequestRename object:nil];
@@ -146,6 +147,32 @@ static char kITSpecFingerprintKey;
     [self reloadSpecifiers];
 }
 
+- (void)it_foreground:(NSNotification *)note {
+    if (self.isViewLoaded && self.view.window && self.navigationController.topViewController == self && !self.presentedViewController) [self it_pull:0];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self it_pull:0];
+}
+
+- (BOOL)it_pull:(NSInteger)mode {
+    NSString *error = [ITIconStateManager pullDesktop:mode];
+    if (!error) {
+        if (![[self it_foldersFingerprint] isEqual:objc_getAssociatedObject(self, &kITSpecFingerprintKey)]) [self it_refreshFolderRows];
+        return YES;
+    }
+    if (self.presentedViewController) return NO;
+    if (![error isEqual:@"CONFLICT"]) { [self it_snapshotResult:error]; return NO; }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"桌面与插件配置不同" message:@"首次同步或两边都有修改。请选择整份文件夹配置以哪边为准。选择插件后仍需点「应用」才会写入桌面。" preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) owner = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"以桌面为准" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [owner it_pull:2]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保留插件配置" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){ [owner it_pull:1]; }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+    return NO;
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"应用" style:UIBarButtonItemStylePlain target:self action:@selector(respringAction:)];
@@ -193,7 +220,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.3.4"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.4.0"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -255,14 +282,14 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 }
 
 // 按名字打开:名字是屏幕上真正显示的文字,所以"点哪个进哪个"。
-- (BOOL)it_openFolderNamed:(NSString *)name {
+- (BOOL)it_openFolderNamed:(NSString *)name identifier:(NSString *)key {
     if (!name.length) return NO;
     NSArray *folders = [ITPrefsManager folders];
     for (NSUInteger i = 0; i < folders.count; i++) {
         NSDictionary *f = folders[i];
         if (![f isKindOfClass:[NSDictionary class]]) continue;
         NSString *n = [f objectForKey:@"name"];
-        if (![n isEqualToString:name]) continue;
+        if (![n isEqualToString:name] || ![f[@"id"] isEqual:key]) continue;
         NSString *fid = [f objectForKey:@"id"];
 
         NSMutableDictionary *diag = [NSMutableDictionary dictionary];
@@ -293,7 +320,8 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         [super tableView:tableView didSelectRowAtIndexPath:indexPath];
         return;
     }
-    if ([self it_openFolderNamed:shown]) {
+    NSString *key = [[self specifierAtIndexPath:indexPath] propertyForKey:@"folderID"];
+    if ([self it_openFolderNamed:shown identifier:key]) {
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
         return;   // 已自行处理,不能再交给 super,否则会按错的 specifier 二次跳转
     }
@@ -303,7 +331,8 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     if (spec && [spec propertyForKey:@"itFolderRow"] != nil) {
         NSString *fallback = [spec propertyForKey:@"folderName"];
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
-        [self it_openFolderNamed:fallback];
+        if (!shown.length) [self it_openFolderNamed:fallback identifier:key];
+        else [self it_refreshFolderRows];
         return;
     }
 
@@ -313,7 +342,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 // PSButtonCell 的 action 仍保留(某些路径会走它),但只作为名字兜底,不做位置推算。
 - (void)openFolder:(PSSpecifier *)specifier {
     NSString *name = [specifier propertyForKey:@"folderName"] ?: [specifier name];
-    [self it_openFolderNamed:name];
+    [self it_openFolderNamed:name identifier:[specifier propertyForKey:@"folderID"]];
 }
 
 #pragma mark - 文件夹行左滑: 删除 / 重命名
@@ -359,12 +388,8 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
     // 同样按显示文字定位,避免"滑文件夹4、删掉文件夹3"。
     NSString *name = [self it_folderNameAtRow:indexPath inTableView:tableView];
-    NSString *fid = nil;
-    if (name.length) {
-        for (NSDictionary *f in [ITPrefsManager folders]) {
-            if ([[f objectForKey:@"name"] isEqualToString:name]) { fid = [f objectForKey:@"id"]; break; }
-        }
-    }
+    NSString *fid = [[self specifierAtIndexPath:indexPath] propertyForKey:@"folderID"];
+    if (![[ITPrefsManager folderWithID:fid][@"name"] isEqual:name]) return nil;
     if (fid.length == 0) return nil;
 
     // handler 只捕获 fid 字符串(值),不捕获 self。
@@ -485,6 +510,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 
 // 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
 - (void)respringAction:(UIBarButtonItem *)sender {
+    if (![self it_pull:0]) return;
     NSDictionary *info = [ITIconStateManager applyToHomeScreen];
 
     BOOL synced = [[info objectForKey:@"sync"] boolValue];
