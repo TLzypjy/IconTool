@@ -36,6 +36,13 @@ jobs:
           echo "Bundle: $BUNDLE"
           lipo -info "$BUNDLE"
 
+      - name: Verify staged Preferences entry point
+        run: |
+          DIR=.theos/_/var/jb/Library/PreferenceBundles/IconToolPrefs.bundle
+          test "$(plutil -extract NSPrincipalClass raw "$DIR/Info.plist")" = IconToolPrefsRootListController
+          test "$(plutil -extract CFBundleExecutable raw "$DIR/Info.plist")" = IconToolPrefs
+          test -s "$DIR/IconToolPrefs"
+
       - name: Upload .deb
         uses: actions/upload-artifact@v4
         with:
