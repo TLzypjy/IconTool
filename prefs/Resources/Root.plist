@@ -27,6 +27,8 @@
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>备份与恢复</string>
+			<key>footerText</key>
+			<string>点击配置恢复，左滑改名或删除。恢复前自动备份。小组件仅保存桌面布局中的记录。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -40,7 +42,7 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>恢复原始桌面布局</string>
+			<string>恢复初始布局（旧备份）</string>
 			<key>action</key>
 			<string>restoreLayoutAction:</string>
 		</dict>
@@ -64,7 +66,7 @@
 			<key>label</key>
 			<string>版本</string>
 			<key>value</key>
-			<string>0.2.6 (桌面写入)</string>
+			<string>0.3.0 (多配置备份)</string>
 		</dict>
 	</array>
 </dict>

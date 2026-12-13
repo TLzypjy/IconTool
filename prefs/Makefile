@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = IconToolPrefs
 
-IconToolPrefs_FILES = IconToolPrefsRootListController.m ITPrefsManager.m ITFolderDetailVC.m ITIconStateManager.m
+IconToolPrefs_FILES = IconToolPrefsRootListController.m ITPrefsManager.m ITFolderDetailVC.m ITIconStateManager.m ITSnapshots.m
 IconToolPrefs_CFLAGS = -fobjc-arc
 IconToolPrefs_LDFLAGS = -Wl,-undefined,dynamic_lookup
 IconToolPrefs_INSTALL_PATH = /Library/PreferenceBundles

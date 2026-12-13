@@ -16,6 +16,11 @@ jobs:
           clang -fobjc-arc -framework Foundation LayoutTest.m prefs/ITIconStateManager.m prefs/ITPrefsManager.m -o "$RUNNER_TEMP/layout-test"
           "$RUNNER_TEMP/layout-test"
 
+      - name: Test snapshot lifecycle
+        run: |
+          clang -fobjc-arc -framework Foundation SnapshotTest.m prefs/ITSnapshots.m -o "$RUNNER_TEMP/snapshot-test"
+          "$RUNNER_TEMP/snapshot-test"
+
       - name: Prepare Theos
         uses: Randomblock1/theos-action@v1
 

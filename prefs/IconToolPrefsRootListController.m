@@ -2,6 +2,11 @@
 #import "ITPrefsManager.h"
 #import "ITFolderDetailVC.h"
 #import "ITIconStateManager.h"
+#import "ITSnapshots.h"
+
+static ITSnapshots *ITStore(void) {
+    return [[ITSnapshots alloc] initWithLayout:@"/var/mobile/Library/SpringBoard/IconState.plist" preferences:ITPrefsManager.prefsPath directory:@"/var/mobile/Library/IconTool/Backups"];
+}
 #import <Preferences/PSSpecifier.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -66,7 +71,21 @@ static char kITSpecFingerprintKey;
 
 - (void)insertFolderSpecifiersInto:(NSMutableArray *)specs {
     NSArray *folders = [ITPrefsManager folders];
-    if (folders.count == 0) return;
+    for (PSSpecifier *s in [specs copy]) if ([s propertyForKey:@"itSnapshot"]) [specs removeObjectIdenticalTo:s];
+    NSUInteger pos = 0;
+    for (PSSpecifier *s in [specs copy]) {
+        pos++;
+        if (![s.name isEqual:@"备份当前布局"]) continue;
+        for (NSDictionary *row in ITStore().items) {
+            NSString *date = [NSDateFormatter localizedStringFromDate:row[@"date"] dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
+            NSString *title = [NSString stringWithFormat:@"%@  ·  %@", row[@"name"], date];
+            PSSpecifier *item = [PSSpecifier preferenceSpecifierNamed:title target:self set:NULL get:NULL detail:Nil cell:PSButtonCell edit:Nil];
+            item->action = @selector(it_restoreSnapshot:);
+            [item setProperty:row forKey:@"itSnapshot"];
+            [specs insertObject:item atIndex:pos++];
+        }
+        break;
+    }
 
     // 有些 Preferences 版本会把上一次的数组缓存着返回;先把残留的文件夹行清掉,
     // 否则插入位置会整体偏移,行和 specifier 对不上(点文件夹4 进了文件夹3)。
@@ -216,6 +235,10 @@ static char kITSpecFingerprintKey;
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
     NSString *shown = cell.textLabel.text;
 
+    if (indexPath.section != 0) {
+        [super tableView:tableView didSelectRowAtIndexPath:indexPath];
+        return;
+    }
     if ([self it_openFolderNamed:shown]) {
         [tableView deselectRowAtIndexPath:indexPath animated:YES];
         return;   // 已自行处理,不能再交给 super,否则会按错的 specifier 二次跳转
@@ -258,10 +281,28 @@ static char kITSpecFingerprintKey;
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 0) return [[self specifierAtIndexPath:indexPath] propertyForKey:@"itSnapshot"] != nil;
     return ([self it_folderNameAtRow:indexPath inTableView:tableView] != nil);
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 0) {
+        NSDictionary *row = [[self specifierAtIndexPath:indexPath] propertyForKey:@"itSnapshot"];
+        if (!row) return nil;
+        __weak typeof(self) weakSelf = self;
+        UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"重命名" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+            done(YES);
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf it_nameSnapshot:row]; });
+        }];
+        edit.backgroundColor = UIColor.systemBlueColor;
+        UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"删除" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+            done(YES);
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf it_confirmSnapshot:row deleting:YES]; });
+        }];
+        UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[del,edit]];
+        config.performsFirstActionWithFullSwipe = NO;
+        return config;
+    }
     // 同样按显示文字定位,避免"滑文件夹4、删掉文件夹3"。
     NSString *name = [self it_folderNameAtRow:indexPath inTableView:tableView];
     NSString *fid = nil;
@@ -329,15 +370,63 @@ static char kITSpecFingerprintKey;
 #pragma mark - 备份 / 应用
 
 - (void)backupNow:(PSSpecifier *)specifier {
-    NSDictionary *info = [ITIconStateManager createBackup];
-    BOOL ok = [[info objectForKey:@"success"] boolValue];
-    NSString *msg = ok ? [NSString stringWithFormat:@"已备份到:\n%@", [info objectForKey:@"path"] ?: @"-"]
-                       : [NSString stringWithFormat:@"备份失败: %@", [info objectForKey:@"error"] ?: @"未知错误"];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:(ok ? @"备份完成" : @"备份失败")
-                                                                   message:msg
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [self it_nameSnapshot:nil];
+}
+
+- (void)it_snapshotResult:(NSString *)error {
+    [self it_refreshFolderRows];
+    if (!error) return;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"备份与恢复" message:error preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)it_nameSnapshot:(NSDictionary *)row {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:row ? @"重命名配置" : @"备份当前布局" message:row ? nil : @"保存当前桌面和插件设置。如有未应用的修改，两者可能不同。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        NSDateFormatter *fmt = [NSDateFormatter new];
+        fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+        field.text = row[@"name"] ?: [@"桌面 " stringByAppendingString:[fmt stringFromDate:NSDate.date]];
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) owner = self;
+    __weak UITextField *field = a.textFields.firstObject;
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *name = field.text;
+        NSString *err = row ? [ITStore() rename:row[@"id"] name:name] : [ITStore() save:name];
+        dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)it_restoreSnapshot:(PSSpecifier *)spec {
+    NSDictionary *row = [spec propertyForKey:@"itSnapshot"];
+    if (row) [self it_confirmSnapshot:row deleting:NO];
+}
+
+- (void)it_confirmSnapshot:(NSDictionary *)row deleting:(BOOL)deleting {
+    NSString *message = deleting ? @"只删除这份备份，不影响当前桌面。删除后不可撤销。" : @"将先自动备份当前状态，再恢复桌面和插件设置并重启桌面。";
+    if (!row) message = @"将先自动备份当前状态，再恢复旧版原始桌面并重启桌面。旧备份不含插件设置。";
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:row[@"name"] ?: @"恢复初始布局" message:message preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) owner = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:deleting ? @"删除" : @"恢复并重启桌面" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        NSString *err = nil;
+        if (deleting) err = [ITStore() remove:row[@"id"]];
+        else if (row) err = [ITStore() restore:row[@"id"]];
+        else {
+            err = [ITStore() save:[@"恢复前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:6]]];
+            if (!err && ![ITIconStateManager restoreBackup]) err = @"旧备份不存在或写入失败。";
+        }
+        if (!deleting && !err) {
+            char *argv[] = {"killall", "-9", "SpringBoard", NULL};
+            pid_t pid;
+            if (posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, argv, environ)) err = @"已恢复，请手动重启桌面。";
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 // 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
@@ -375,13 +464,7 @@ static char kITSpecFingerprintKey;
 
 // 应急:从首次同步前的备份恢复原始桌面布局。
 - (void)restoreLayoutAction:(PSSpecifier *)specifier {
-    BOOL ok = [ITIconStateManager restoreBackup];
-    NSString *title = ok ? @"已恢复原始布局" : @"恢复失败";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:ok ? @"已覆盖桌面布局文件,重启桌面后生效。" : @"未找到备份文件。"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [self it_confirmSnapshot:nil deleting:NO];
 }
 
 @end

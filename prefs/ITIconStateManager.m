@@ -291,9 +291,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSString *src = [self backupPath];
     NSString *dst = [self iconStatePath];
     if (![fm fileExistsAtPath:src]) return NO;
-    // 先删目标再拷,避免 copyItemAtPath 因已存在失败。
-    [fm removeItemAtPath:dst error:nil];
-    return [fm copyItemAtPath:src toPath:dst error:nil];
+    NSData *data = [NSData dataWithContentsOfFile:src];
+    NSDictionary *layout = [NSDictionary dictionaryWithContentsOfFile:src];
+    if (![layout[@"iconLists"] isKindOfClass:NSArray.class] || ![layout[@"iconLists"] count]) return NO;
+    return [data writeToFile:dst atomically:YES] && [[NSData dataWithContentsOfFile:dst] isEqual:data];
 }
 
 // 手动备份:只在没有备份时创建,避免用"已含插件文件夹"的布局覆盖干净回滚点。
