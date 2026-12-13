@@ -52,9 +52,13 @@ extern char **environ;
     }
 }
 
-- (void)reload {
+// 注意: 不要重写系统私有方法 -reload。
+// PSListController 的 -reloadSpecifiers 内部会调用 [self reload];
+// 若此处重写并回调 reloadSpecifiers, 会形成无限递归 -> 栈溢出闪退。
+// 自建方法名 + 直接刷 tableView, 完全绕开系统刷新链。
+- (void)it_refreshFolderRows {
     _specifiers = nil;
-    [self reloadSpecifiers];
+    [self.tableView reloadData];
 }
 
 #pragma mark - 创建文件夹
@@ -63,7 +67,7 @@ extern char **environ;
     NSArray *folders = [ITPrefsManager folders];
     NSString *name = [NSString stringWithFormat:@"文件夹%lu", (unsigned long)(folders.count + 1)];
     [ITPrefsManager addFolderNamed:name];
-    [self reload];
+    [self it_refreshFolderRows];
 }
 
 - (void)openFolder:(PSSpecifier *)specifier {
