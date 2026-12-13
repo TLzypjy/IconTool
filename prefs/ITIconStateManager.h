@@ -15,4 +15,7 @@
 // 用备份恢复原始桌面布局(应急)。
 + (BOOL)restoreBackup;
 
+// 手动备份当前桌面布局。已存在原始备份时不覆盖(保证回滚点干净)。
++ (NSDictionary *)createBackup;
+
 @end

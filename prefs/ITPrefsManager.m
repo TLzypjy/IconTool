@@ -10,11 +10,40 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
     return kPrefsPath;
 }
 
+// 读盘时顺手做一次迁移/补全:
+// 1) 老数据没有 id → 补一个 UUID(一次性,之后永远稳定);
+// 2) 保证 name / apps 键存在,避免面板各处 nil 判断。
 + (NSMutableDictionary *)readPrefs {
     NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath];
     NSMutableDictionary *prefs = disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
-    if (![prefs objectForKey:@"folders"]) {
-        [prefs setObject:@[] forKey:@"folders"];
+
+    id raw = [prefs objectForKey:@"folders"];
+    NSArray *folders = [raw isKindOfClass:[NSArray class]] ? raw : @[];
+
+    NSMutableArray *migrated = [NSMutableArray array];
+    BOOL changed = NO;
+    for (id f in folders) {
+        if (![f isKindOfClass:[NSDictionary class]]) { changed = YES; continue; }
+        NSMutableDictionary *mf = [f mutableCopy];
+        NSString *fid = [mf objectForKey:@"id"];
+        if (![fid isKindOfClass:[NSString class]] || fid.length == 0) {
+            [mf setObject:[[NSUUID UUID] UUIDString] forKey:@"id"];
+            changed = YES;
+        }
+        if (![[mf objectForKey:@"name"] isKindOfClass:[NSString class]]) {
+            [mf setObject:@"未命名" forKey:@"name"];
+            changed = YES;
+        }
+        if (![[mf objectForKey:@"apps"] isKindOfClass:[NSArray class]]) {
+            [mf setObject:@[] forKey:@"apps"];
+            changed = YES;
+        }
+        [migrated addObject:mf];
+    }
+    [prefs setObject:migrated forKey:@"folders"];
+    if (changed) {
+        // 直接落盘,不再递归走 readPrefs。
+        [self writePrefs:prefs];
     }
     return prefs;
 }
@@ -42,9 +71,58 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
 
 + (void)addFolderNamed:(NSString *)name {
     NSMutableArray *folders = [[self folders] mutableCopy];
-    [folders addObject:@{ @"name": name, @"apps": @[] }];
+    [folders addObject:@{ @"id": [[NSUUID UUID] UUIDString],
+                          @"name": name,
+                          @"apps": @[] }];
     [self setFolders:folders];
 }
+
+#pragma mark - ID 定位
+
++ (NSInteger)indexOfFolderWithID:(NSString *)fid {
+    if (![fid isKindOfClass:[NSString class]] || fid.length == 0) return NSIntegerMax;
+    NSArray *folders = [self folders];
+    for (NSUInteger i = 0; i < folders.count; i++) {
+        NSDictionary *f = folders[i];
+        if (![f isKindOfClass:[NSDictionary class]]) continue;
+        if ([[f objectForKey:@"id"] isEqual:fid]) return (NSInteger)i;
+    }
+    return NSIntegerMax;
+}
+
++ (NSDictionary *)folderWithID:(NSString *)fid {
+    NSInteger idx = [self indexOfFolderWithID:fid];
+    if (idx == NSIntegerMax) return nil;
+    return [self folders][(NSUInteger)idx];
+}
+
++ (NSArray *)appsInFolderWithID:(NSString *)fid {
+    NSDictionary *f = [self folderWithID:fid];
+    NSArray *apps = [f objectForKey:@"apps"];
+    return [apps isKindOfClass:[NSArray class]] ? [apps copy] : @[];
+}
+
++ (void)setApps:(NSArray *)apps inFolderWithID:(NSString *)fid {
+    NSInteger idx = [self indexOfFolderWithID:fid];
+    if (idx == NSIntegerMax) return;
+    [self setApps:apps inFolderAtIndex:(NSUInteger)idx];
+}
+
++ (BOOL)removeFolderWithID:(NSString *)fid {
+    NSInteger idx = [self indexOfFolderWithID:fid];
+    if (idx == NSIntegerMax) return NO;
+    [self removeFolderAtIndex:(NSUInteger)idx];
+    return YES;
+}
+
++ (BOOL)renameFolderWithID:(NSString *)fid to:(NSString *)name {
+    NSInteger idx = [self indexOfFolderWithID:fid];
+    if (idx == NSIntegerMax || name.length == 0) return NO;
+    [self renameFolderAtIndex:(NSUInteger)idx to:name];
+    return YES;
+}
+
+#pragma mark - index 版接口(内部仍按数组顺序,调用方应先经 ID 定位)
 
 + (void)removeFolderAtIndex:(NSUInteger)index {
     NSMutableArray *folders = [[self folders] mutableCopy];
@@ -82,19 +160,39 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
     }
 }
 
-+ (NSSet *)bundleIDsInOtherFoldersExceptIndex:(NSUInteger)index {
+#pragma mark - 互斥过滤
+
++ (NSSet *)bundleIDsInOtherFoldersExceptID:(NSString *)fid {
     NSMutableSet *result = [NSMutableSet set];
     NSArray *folders = [self folders];
-    for (NSUInteger i = 0; i < folders.count; i++) {
-        if (i == index) continue;
-        NSDictionary *folder = folders[i];
+    for (NSDictionary *folder in folders) {
         if (![folder isKindOfClass:[NSDictionary class]]) continue;
+        if (fid && [[folder objectForKey:@"id"] isEqual:fid]) continue;
         NSArray *apps = [folder objectForKey:@"apps"];
-        if ([apps isKindOfClass:[NSArray class]]) {
-            [result addObjectsFromArray:apps];
-        }
+        if ([apps isKindOfClass:[NSArray class]]) [result addObjectsFromArray:apps];
     }
     return result;
+}
+
++ (NSSet *)bundleIDsInOtherFoldersExceptIndex:(NSUInteger)index {
+    NSString *fid = nil;
+    NSArray *folders = [self folders];
+    if (index < folders.count) fid = [folders[index] objectForKey:@"id"];
+    return [self bundleIDsInOtherFoldersExceptID:fid];
+}
+
+#pragma mark - 写入记录
+
++ (NSArray *)writtenFolderNames {
+    id v = [[self readPrefs] objectForKey:@"writtenNames"];
+    if ([v isKindOfClass:[NSArray class]]) return v;
+    return @[];
+}
+
++ (void)setWrittenFolderNames:(NSArray *)names {
+    NSMutableDictionary *prefs = [self readPrefs];
+    [prefs setObject:(names ?: @[]) forKey:@"writtenNames"];
+    [self writePrefs:prefs];   // 不走 setFolders:避免再次触发桌面同步造成递归
 }
 
 @end

@@ -34,20 +34,22 @@ static char kITSpecFingerprintKey;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
-// 指纹:文件夹数据一变就变,用于判断缓存是否过期。
+// 指纹:文件夹数据一变就变,用于判断缓存是否过期(含 id,改名也生效)。
 - (NSString *)it_foldersFingerprint {
     NSArray *folders = [ITPrefsManager folders];
     NSMutableString *fp = [NSMutableString string];
     for (NSDictionary *f in folders) {
         if (![f isKindOfClass:[NSDictionary class]]) continue;
-        [fp appendFormat:@"%@:%@|", [f objectForKey:@"name"] ?: @"", [[f objectForKey:@"apps"] description] ?: @""];
+        [fp appendFormat:@"%@#%@:%@|",
+                        [f objectForKey:@"id"] ?: @"",
+                        [f objectForKey:@"name"] ?: @"",
+                        [[f objectForKey:@"apps"] description] ?: @""];
     }
     return fp;
 }
 
 // 照常写入 ivar _specifiers(Preferences 的 tableView 数据源直接读它,不能全用关联对象),
 // 但用 folders 指纹判断数据是否变化:一变就重建,保证新文件夹行真正插进去。
-// 只写非 nil 的 base 数组(历史崩溃是 _specifiers=nil + block 捕获 self 造成,写 base 安全)。
 - (NSArray *)specifiers {
     NSString *fp = [self it_foldersFingerprint];
     NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
@@ -78,7 +80,9 @@ static char kITSpecFingerprintKey;
 
     for (NSUInteger idx = 0; idx < folders.count; idx++) {
         NSDictionary *folder = folders[idx];
+        if (![folder isKindOfClass:[NSDictionary class]]) continue;
         NSString *name = [folder objectForKey:@"name"] ?: @"未命名";
+        NSString *fid  = [folder objectForKey:@"id"];
         PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
                                                            target:self
                                                               set:NULL
@@ -87,10 +91,9 @@ static char kITSpecFingerprintKey;
                                                              cell:PSButtonCell
                                                              edit:Nil];
         spec->action = @selector(openFolder:);
-        // 文件夹行标记:点击/左滑时按"在表格中的实际位置"定位真实 index,
-        // 不依赖 folderIndex 缓存值(reloadSpecifiers 后会与数据错位)。
+        // 文件夹行只带稳定 ID,不带位置/index —— 位置在重建后会错位,ID 永远对。
         [spec setProperty:@YES forKey:@"itFolderRow"];
-        [spec setProperty:@(idx) forKey:@"folderIndex"];
+        [spec setProperty:(fid ?: @"") forKey:@"folderID"];
         [spec setProperty:name forKey:@"folderName"];
         [specs insertObject:spec atIndex:(anchor + idx)];
     }
@@ -100,13 +103,9 @@ static char kITSpecFingerprintKey;
 // Theos 头里 PSListController 的 ivar 偏移与真机 iOS 16 布局不一致,
 // 直接写会破坏 self 对象内存(isa/method cache),后续 [self tableView] 抛
 // doesNotRecognizeSelector —— 这正是左滑删除/重命名闪退、点文件夹闪退的根因。
-// 用系统公开方法 reloadSpecifiers 让它自己正确重建 specifiers 与 tableView。
-// 注意: 不要重写系统私有 -reload,否则与 reloadSpecifiers 形成递归。
+// 也不要用 [tableView reloadData]:它只重画单元格不重建行→specifier 映射,
+// 会让点"创建文件夹"实际触发文件夹行的 openFolder:。
 - (void)it_refreshFolderRows {
-    // 先把 _specifiers 更新成含文件夹行的新数组,再调 reloadSpecifiers。
-    // reloadSpecifiers 会基于这个新数组重建 section/行→specifier 映射;
-    // 绝不用 [tableView reloadData] —— 它只重画单元格,不重建映射,
-    // 会导致点"创建文件夹"实际触发文件夹行的 openFolder:(跳空白/子界面),这正是上一版的崩溃点。
     NSMutableArray *base = [[self loadSpecifiersFromPlistName:@"Root" target:self] mutableCopy];
     [self insertFolderSpecifiersInto:base];
     if (base.count) {
@@ -120,7 +119,6 @@ static char kITSpecFingerprintKey;
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     // 从选应用子界面返回时数据可能已变(加了应用/在别处创建了文件夹)。
-    // 只在指纹真的变了才重建,避免无谓刷新与递归。
     NSString *fp = [self it_foldersFingerprint];
     NSString *cachedFP = objc_getAssociatedObject(self, &kITSpecFingerprintKey);
     if (![cachedFP isEqualToString:fp]) {
@@ -128,26 +126,21 @@ static char kITSpecFingerprintKey;
     }
 }
 
-// 用文件夹行在当前 specifiers 数组中的实际位置定位真实 index。
-// 绝不用 specifier 上缓存的 folderIndex —— reloadSpecifiers 重建后它会与
-// ITPrefsManager 的 folders 数组错位(点文件夹2拿到0→存进文件夹1)。
-// 文件夹行由 insertFolderSpecifiersInto: 连续插入,第 N 个文件夹行就是 folders[N]。
-- (NSUInteger)it_folderIndexForSpecifier:(PSSpecifier *)target {
-    NSArray *specs = [self specifiers];   // 触发重建,确保是最新数组
-    NSUInteger folderPos = 0;
-    NSUInteger nameMatch = NSNotFound;
-    NSString *targetName = [target propertyForKey:@"folderName"];
-    for (PSSpecifier *s in specs) {
-        if (![s isKindOfClass:[PSSpecifier class]]) continue;
-        if ([s propertyForKey:@"itFolderRow"] == nil) continue;
-        if (s == target) return folderPos;   // 指针命中,最准
-        NSString *sn = [s propertyForKey:@"folderName"];
-        if (targetName && [sn isEqualToString:targetName] && nameMatch == NSNotFound) {
-            nameMatch = folderPos;           // 对象被重建时按名字在当前数组里找位置
-        }
-        folderPos++;
+#pragma mark - 单元格文字颜色
+
+// PSButtonCell 会把标题染成 tintColor(系统蓝),导致"备份/恢复/应用"这些本该是黑字
+// 的动作行也变蓝。这里按行类型分别上色:文件夹行蓝、其它动作行用 labelColor。
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    SEL sel = @selector(tableView:willDisplayCell:forRowAtIndexPath:);
+    if ([[PSListController class] instancesRespondToSelector:sel]) {
+        [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
     }
-    return nameMatch;
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    if ([spec propertyForKey:@"itFolderRow"] != nil) {
+        cell.textLabel.textColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
+    } else if (cell.textLabel.text.length) {
+        cell.textLabel.textColor = [UIColor labelColor];
+    }
 }
 
 #pragma mark - 创建 / 打开
@@ -158,7 +151,6 @@ static char kITSpecFingerprintKey;
     [ITPrefsManager addFolderNamed:name];
     [self it_refreshFolderRows];
 
-    // 诊断:记录创建后的真实文件夹列表
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
     [diag setObject:@"createFolder" forKey:@"event"];
     [diag setObject:name forKey:@"newName"];
@@ -167,35 +159,36 @@ static char kITSpecFingerprintKey;
 }
 
 - (void)openFolder:(PSSpecifier *)specifier {
-    NSString *name = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
-    NSArray *folders = [ITPrefsManager folders];
+    NSString *fid = [specifier propertyForKey:@"folderID"];
+    NSInteger index = [ITPrefsManager indexOfFolderWithID:fid];
+    NSString *clicked = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
 
-    // 主判据:文件夹行在表格中的实际位置。这是唯一不会因 reload 错位的值。
-    NSUInteger index = [self it_folderIndexForSpecifier:specifier];
-    // 兜底:名字精确匹配(仅当位置没定位到)。绝不退回缓存的 folderIndex —— 那正是错位根源。
-    if (index == NSNotFound) {
+    // 兜底:老数据 specifier 上没有 ID 时按名字找(只用于极旧版本残留行)。
+    if (index == NSIntegerMax && clicked.length) {
+        NSArray *folders = [ITPrefsManager folders];
         for (NSUInteger i = 0; i < folders.count; i++) {
-            NSDictionary *f = folders[i];
-            if (![f isKindOfClass:[NSDictionary class]]) continue;
-            NSString *n = [f objectForKey:@"name"] ?: @"";
-            if ([n isEqualToString:name]) { index = i; break; }
+            NSString *n = [folders[i] objectForKey:@"name"];
+            if ([n isEqualToString:clicked]) { index = (NSInteger)i; break; }
         }
     }
-    if (index >= folders.count) return;  // 越界保护(含 NSNotFound)
+    if (index == NSIntegerMax) return;
 
-    NSString *realName = [[folders[index] objectForKey:@"name"] ?: name copy];
+    NSDictionary *folder = [ITPrefsManager folders][(NSUInteger)index];
+    NSString *realName = [folder objectForKey:@"name"] ?: clicked;
+    NSString *realID = [folder objectForKey:@"id"];
 
-    // 诊断:记录点击的名字、位置定位到的 index、真实文件夹列表
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
     [diag setObject:@"openFolder" forKey:@"event"];
-    [diag setObject:name forKey:@"clickedName"];
+    [diag setObject:clicked forKey:@"clickedName"];
+    [diag setObject:(fid ?: @"") forKey:@"clickedID"];
+    [diag setObject:(realID ?: @"") forKey:@"resolvedID"];
     [diag setObject:@(index) forKey:@"resolvedIndex"];
-    [diag setObject:[[specifier propertyForKey:@"folderIndex"] ?: @(-1) description] forKey:@"specifierIndex"];
-    [diag setObject:folders forKey:@"foldersNow"];
+    [diag setObject:@([ITPrefsManager appsInFolderWithID:realID].count) forKey:@"appCount"];
+    [diag setObject:[ITPrefsManager folders] forKey:@"foldersNow"];
     [diag setObject:[NSDate date] forKey:@"time"];
     [diag writeToFile:kITNavDiag atomically:YES];
 
-    ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderIndex:index name:realName];
+    ITFolderDetailVC *detail = [[ITFolderDetailVC alloc] initWithFolderID:realID name:realName];
     [self.navigationController pushViewController:detail animated:YES];
 }
 
@@ -213,18 +206,17 @@ static char kITSpecFingerprintKey;
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
     if (!spec || [spec propertyForKey:@"itFolderRow"] == nil) return nil;
-    // 在 self 活着时用位置算出真实 index,handler 里只捕获标量(修缓存错位 + 不捕获 self)。
-    NSUInteger index = [self it_folderIndexForSpecifier:spec];
-    if (index == NSNotFound) return nil;
+    NSString *fid = [spec propertyForKey:@"folderID"];
+    if (fid.length == 0) return nil;
 
-    // 只捕获标量 index(值拷贝),绝不捕获 self。
+    // handler 只捕获 fid 字符串(值),不捕获 self。
+    NSString *folderID = [fid copy];
     UIContextualAction *renameAction =
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
                                                 title:@"重命名"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  NSNumber *box = [NSNumber numberWithUnsignedInteger:index];
                                                   dispatch_async(dispatch_get_main_queue(), ^{
-                                                      [[NSNotificationCenter defaultCenter] postNotificationName:kITRequestRename object:box];
+                                                      [[NSNotificationCenter defaultCenter] postNotificationName:kITRequestRename object:folderID];
                                                   });
                                                   completion(YES);
                                               }];
@@ -234,7 +226,7 @@ static char kITSpecFingerprintKey;
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
                                                 title:@"删除"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  [ITPrefsManager removeFolderAtIndex:index];
+                                                  [ITPrefsManager removeFolderWithID:folderID];
                                                   dispatch_async(dispatch_get_main_queue(), ^{
                                                       [[NSNotificationCenter defaultCenter] postNotificationName:kITFoldersDidChange object:nil];
                                                   });
@@ -248,10 +240,10 @@ static char kITSpecFingerprintKey;
 
 // 重命名请求由通知转回 controller 自身执行,保证 self 是活的 controller。
 - (void)it_requestRename:(NSNotification *)note {
-    NSUInteger index = [[note object] unsignedIntegerValue];
-    NSArray *folders = [ITPrefsManager folders];
-    if (index >= folders.count) return;
-    NSString *old = [folders[index] objectForKey:@"name"] ?: @"";
+    NSString *folderID = [note object];
+    NSDictionary *folder = [ITPrefsManager folderWithID:folderID];
+    if (!folder) return;
+    NSString *old = [folder objectForKey:@"name"] ?: @"";
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名文件夹"
                                                                    message:nil
@@ -260,32 +252,26 @@ static char kITSpecFingerprintKey;
         tf.text = old;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    // 确认 handler 只捕获 alert 和标量 index,不捕获 self;刷新走通知。
+    // 确认 handler 只捕获 alert 和 fid,不捕获 self;刷新走通知。
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         NSString *newName = alert.textFields.firstObject.text;
         if (newName.length) {
-            [ITPrefsManager renameFolderAtIndex:index to:newName];
+            [ITPrefsManager renameFolderWithID:folderID to:newName];
             [[NSNotificationCenter defaultCenter] postNotificationName:kITFoldersDidChange object:nil];
         }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-#pragma mark - 占位(其余功能)
-
-- (void)placeholderAction:(PSSpecifier *)specifier {
-    NSString *name = specifier.name ?: @"该功能";
-    NSString *msg = [NSString stringWithFormat:@"「%@」将在后续阶段接入。", name];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IconTool"
-                                                                   message:msg
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
+#pragma mark - 备份 / 应用
 
 - (void)backupNow:(PSSpecifier *)specifier {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"备份布局"
-                                                                   message:@"阶段二接入 iconState 导出逻辑。"
+    NSDictionary *info = [ITIconStateManager createBackup];
+    BOOL ok = [[info objectForKey:@"success"] boolValue];
+    NSString *msg = ok ? [NSString stringWithFormat:@"已备份到:\n%@", [info objectForKey:@"path"] ?: @"-"]
+                       : [NSString stringWithFormat:@"备份失败: %@", [info objectForKey:@"error"] ?: @"未知错误"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:(ok ? @"备份完成" : @"备份失败")
+                                                                   message:msg
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -297,9 +283,26 @@ static char kITSpecFingerprintKey;
 
     BOOL synced = [[info objectForKey:@"sync"] boolValue];
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = synced
-        ? @"文件夹与选中的应用已写入桌面布局,\nSpringBoard 正在重启。"
-        : [NSString stringWithFormat:@"IconState 写入失败,桌面未改动。\n诊断: %@", info];
+
+    // 空文件夹在 iOS 桌面上不渲染 —— 明确提示,避免"建了却没出现"的误判。
+    NSMutableArray *empty = [NSMutableArray array];
+    for (NSDictionary *f in [ITPrefsManager folders]) {
+        NSArray *apps = [f objectForKey:@"apps"];
+        if (![apps isKindOfClass:[NSArray class]] || apps.count == 0) {
+            [empty addObject:[f objectForKey:@"name"] ?: @"未命名"];
+        }
+    }
+
+    NSString *msg;
+    if (!synced) {
+        msg = [NSString stringWithFormat:@"IconState 写入失败,桌面未改动。\n诊断: %@", info];
+    } else if (empty.count) {
+        msg = [NSString stringWithFormat:@"已写入桌面布局,SpringBoard 正在重启。\n\n注意:空文件夹(%@)不会显示在桌面,先给它们加入应用才会出现。",
+                                         [empty componentsJoinedByString:@"、"]];
+    } else {
+        msg = @"文件夹与选中的应用已写入桌面布局,\nSpringBoard 正在重启。";
+    }
+
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:msg
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -312,7 +315,7 @@ static char kITSpecFingerprintKey;
     BOOL ok = [ITIconStateManager restoreBackup];
     NSString *title = ok ? @"已恢复原始布局" : @"恢复失败";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:ok ? @"请在弹出的提示中 Respring 生效。" : @"未找到备份文件。"
+                                                                   message:ok ? @"已覆盖桌面布局文件,重启桌面后生效。" : @"未找到备份文件。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

@@ -8,7 +8,7 @@
 @end
 
 @interface ITFolderDetailVC ()
-@property (nonatomic, assign) NSUInteger folderIndex;
+@property (nonatomic, copy) NSString *folderID;      // 稳定 ID:所有读写都靠它定位
 @property (nonatomic, strong) NSString *folderName;
 @property (nonatomic, strong) NSMutableArray<NSString *> *selected;   // bundleID,有序
 @property (nonatomic, strong) NSArray<NSString *> *allBundleIDs;      // 全部已安装应用(bundleID)
@@ -20,14 +20,14 @@
 
 @implementation ITFolderDetailVC
 
-- (instancetype)initWithFolderIndex:(NSUInteger)index name:(NSString *)name {
+- (instancetype)initWithFolderID:(NSString *)folderID name:(NSString *)name {
     self = [super initWithStyle:UITableViewStyleGrouped];
     if (self) {
-        _folderIndex = index;
+        _folderID = [folderID copy];
         _folderName = name;
-        _selected = [[ITPrefsManager appsInFolderAtIndex:index] mutableCopy];
+        _selected = [[ITPrefsManager appsInFolderWithID:folderID] mutableCopy];
         // 其它文件夹已占用的应用,本界面不再显示(一个应用只能进一个文件夹)
-        _otherFolderBids = [ITPrefsManager bundleIDsInOtherFoldersExceptIndex:index];
+        _otherFolderBids = [ITPrefsManager bundleIDsInOtherFoldersExceptID:folderID];
         _iconCache = [NSMutableDictionary dictionary];
         [self loadInstalledApps];
     }
@@ -285,7 +285,9 @@
 }
 
 - (void)persist {
-    [ITPrefsManager setApps:self.selected inFolderAtIndex:self.folderIndex];
+    // 按 ID 写入:即使文件夹顺序变了、或在别处新建/删除了文件夹,也不会写错目标。
+    if (!self.folderID.length) return;
+    [ITPrefsManager setApps:self.selected inFolderWithID:self.folderID];
 }
 
 #pragma mark - 数据源

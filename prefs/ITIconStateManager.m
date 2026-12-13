@@ -101,6 +101,79 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return removed;
 }
 
+// 去掉页面上残留的"本插件以前写过的文件夹"(按名字匹配),
+// 避免从含旧文件夹的备份重建时出现重名重复文件夹。
+// 被拆掉的文件夹里的 app 会摊回该页顶层,不会丢图标。
++ (NSUInteger)stripFoldersNamed:(NSSet *)names fromPages:(NSMutableArray *)pages {
+    if (names.count == 0) return 0;
+    NSUInteger stripped = 0;
+    for (NSMutableArray *page in pages) {
+        if (![page isKindOfClass:[NSMutableArray class]]) continue;
+        NSMutableIndexSet *idx = [NSMutableIndexSet indexSet];
+        NSMutableArray *salvage = [NSMutableArray array];
+        for (NSUInteger i = 0; i < page.count; i++) {
+            id entry = page[i];
+            if (![self isFolderEntry:entry]) continue;
+            NSString *dn = [entry objectForKey:@"displayName"];
+            if (![dn isKindOfClass:[NSString class]]) dn = [entry objectForKey:@"name"];
+            if (![dn isKindOfClass:[NSString class]] || ![names containsObject:dn]) continue;
+
+            id inner = [entry objectForKey:@"iconList"];
+            if (![inner isKindOfClass:[NSArray class]]) inner = [entry objectForKey:@"iconLists"];
+            if ([inner isKindOfClass:[NSArray class]]) {
+                for (id item in (NSArray *)inner) {
+                    if ([item isKindOfClass:[NSArray class]]) {
+                        for (id sub in (NSArray *)item) {
+                            if ([self bundleIDOfEntry:sub]) [salvage addObject:sub];
+                        }
+                    } else if ([self bundleIDOfEntry:item]) {
+                        [salvage addObject:item];
+                    }
+                }
+            }
+            [idx addIndex:i];
+            stripped++;
+        }
+        if (idx.count) {
+            [page removeObjectsAtIndexes:idx];
+            [page addObjectsFromArray:salvage];
+        }
+    }
+    return stripped;
+}
+
+// 重新分页:把剩余图标 + 待插入的文件夹条目按每页容量重新切块。
+// 每页容量取原状态里最大的一页(14PM 为 24),保证不会出现"超出容量被丢弃"的图标。
+// 顺序保持不变,文件夹排在第一页最前面 —— 一定可见、一定被 SpringBoard 接受。
++ (NSMutableArray *)repackPages:(NSMutableArray *)pages leadingEntries:(NSArray *)leading {
+    NSUInteger capacity = 24;
+    for (NSArray *p in pages) {
+        if ([p isKindOfClass:[NSArray class]] && p.count > capacity) capacity = p.count;
+    }
+
+    NSMutableArray *flat = [NSMutableArray array];
+    for (NSArray *p in pages) {
+        if (![p isKindOfClass:[NSArray class]]) continue;
+        for (id e in p) [flat addObject:e];
+    }
+
+    NSMutableArray *all = [NSMutableArray array];
+    if (leading.count) [all addObjectsFromArray:leading];
+    [all addObjectsFromArray:flat];
+
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableArray *cur = nil;
+    for (id e in all) {
+        if (cur == nil || cur.count >= capacity) {
+            cur = [NSMutableArray array];
+            [out addObject:cur];
+        }
+        [cur addObject:e];
+    }
+    if (out.count == 0) [out addObject:[NSMutableArray array]];
+    return out;
+}
+
 #pragma mark - 文件夹条目构造
 
 + (NSDictionary *)folderTemplateInState:(NSDictionary *)state {
@@ -182,6 +255,31 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return [fm copyItemAtPath:src toPath:dst error:nil];
 }
 
+// 手动备份:只在没有备份时创建,避免用"已含插件文件夹"的布局覆盖干净回滚点。
++ (NSDictionary *)createBackup {
+    NSMutableDictionary *r = [NSMutableDictionary dictionary];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *src = [self iconStatePath];
+    NSString *bak = [self backupPath];
+    [r setObject:bak forKey:@"path"];
+
+    if (![fm fileExistsAtPath:src]) {
+        [r setObject:@(NO) forKey:@"success"];
+        [r setObject:@"找不到 IconState.plist" forKey:@"error"];
+        return r;
+    }
+    if ([fm fileExistsAtPath:bak]) {
+        [r setObject:@(YES) forKey:@"success"];
+        [r setObject:@"已存在原始布局备份,未覆盖" forKey:@"note"];
+        return r;
+    }
+    NSError *err = nil;
+    BOOL ok = [fm copyItemAtPath:src toPath:bak error:&err];
+    [r setObject:@(ok) forKey:@"success"];
+    if (!ok) [r setObject:(err.localizedDescription ?: @"复制失败") forKey:@"error"];
+    return r;
+}
+
 + (NSDictionary *)lastSyncInfo {
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kDiagPath];
     return d ?: @{};
@@ -206,9 +304,12 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         return NO;
     }
 
-    // 从备份重建,保证幂等(不会重复插入文件夹)。
-    NSDictionary *orig = [NSDictionary dictionaryWithContentsOfFile:bak];
-    NSMutableDictionary *state = [self deepMutable:orig];
+    // 基准:当前桌面布局(用户手动整理过的位置要保留,所以不能每次从备份重建)。
+    // 幂等靠"先摘掉上次写的文件夹 → 再把选中的 app 收走 → 重新插入"这三步完成。
+    // 干净原始状态(备份)只用于取模板/条目结构与应急恢复。
+    NSDictionary *clean = [NSDictionary dictionaryWithContentsOfFile:bak];
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:path];
+    NSMutableDictionary *state = [self deepMutable:cur];
     NSMutableArray *pages = [state objectForKey:@"iconLists"];
     if (![pages isKindOfClass:[NSMutableArray class]]) {
         [diag setObject:@"NO_ICONLISTS" forKey:@"error"];
@@ -223,10 +324,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
     // folderTemplate 只作为"结构与键名"参考;app 条目本身仍复用各自原始对象。
-    NSDictionary *folderTemplate = [self folderTemplateInState:orig];
+    NSDictionary *folderTemplate = [self folderTemplateInState:clean];
     BOOL appDict = YES; // iOS 15+/16 默认字典结构
     BOOL foundSample = NO;
-    for (NSArray *page in orig[@"iconLists"]) {
+    for (NSArray *page in clean[@"iconLists"]) {
         if (![page isKindOfClass:[NSArray class]]) continue;
         for (id entry in page) {
             if ([self bundleIDOfEntry:entry] && ![self isFolderEntry:entry]) {
@@ -238,24 +339,32 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         if (foundSample) break;
     }
 
-    // 原始 bid -> 条目映射(供组装文件夹复用原始结构)。
+    // 干净状态里的 bid -> 条目映射(供组装文件夹复用真机原始结构)。
     NSMutableDictionary *entryMap = [NSMutableDictionary dictionary];
-    [self collectEntryMap:orig into:entryMap];
+    [self collectEntryMap:clean into:entryMap];
 
     // 面板数据:所有被选中的 app。
     NSArray *folders = [ITPrefsManager folders];
     NSMutableSet *allSelected = [NSMutableSet set];
+    NSMutableSet *ourNames = [NSMutableSet set];
     for (NSDictionary *f in folders) {
         NSArray *apps = [f objectForKey:@"apps"];
         if ([apps isKindOfClass:[NSArray class]]) [allSelected addObjectsFromArray:apps];
+        NSString *n = [f objectForKey:@"name"];
+        if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
     }
+    // 上次写过的名字也要摘掉:改名/删文件夹后,桌面上会残留旧名字的文件夹。
+    [ourNames addObjectsFromArray:[ITPrefsManager writtenFolderNames]];
 
+    // 先清掉页面上残留的旧插件文件夹(防重复),再把被收走的 app 从顶层移走。
+    NSUInteger stripped = [self stripFoldersNamed:ourNames fromPages:pages];
     NSUInteger removed = [self removeTopLevelBids:allSelected fromPages:pages];
 
-    // 文件夹放第一页末尾。
-    NSMutableArray *firstPage = [pages objectAtIndex:0];
-    NSUInteger inserted = 0;
+    // 组装文件夹条目(放第一页最前面:被收走的 app 会让页面留空洞,
+    // 而每页图标数有硬上限;直接 append 到已满的第一页会被 SpringBoard 丢弃 ——
+    // 这正是"建了文件夹2 但桌面只有文件夹1"的根因)。
     NSMutableArray *writtenFolders = [NSMutableArray array];   // 诊断:实际写入的文件夹结构
+    NSMutableArray *folderEntries = [NSMutableArray array];
     for (NSDictionary *f in folders) {
         NSString *name = [f objectForKey:@"name"] ?: @"未命名";
         NSArray *apps = [f objectForKey:@"apps"] ?: @[];
@@ -264,8 +373,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                            entryMap:entryMap
                                             template:folderTemplate
                                    appEntriesAreDict:appDict];
-        [firstPage addObject:folder];
-        inserted++;
+        [folderEntries addObject:folder];
         // 诊断只记键名和名字,不记整棵 app 树(太大)。
         NSMutableDictionary *sum = [NSMutableDictionary dictionary];
         [sum setObject:name forKey:@"requestedName"];
@@ -276,6 +384,11 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [writtenFolders addObject:sum];
     }
 
+    NSUInteger pageCountBefore = pages.count;
+    NSMutableArray *newPages = [self repackPages:pages leadingEntries:folderEntries];
+    [state setObject:newPages forKey:@"iconLists"];
+    NSUInteger inserted = folderEntries.count;
+
     // 按原格式写回(binary plist)。
     NSError *err = nil;
     NSData *out = [NSPropertyListSerialization dataWithPropertyList:state
@@ -283,6 +396,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                                             options:0 error:&err];
     BOOL ok = NO;
     if (out) ok = [out writeToFile:path atomically:YES];
+    if (ok) {
+        // 记下写过的名字,下次同步才能把改名/删除后残留的文件夹从桌面摘掉。
+        [ITPrefsManager setWrittenFolderNames:[[ourNames allObjects] sortedArrayUsingSelector:@selector(compare:)]];
+    }
 
     [diag setObject:@(ok) forKey:@"success"];
     [diag setObject:writtenFolders forKey:@"writtenFolders"];
@@ -290,6 +407,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     [diag setObject:@(folders.count) forKey:@"folderCount"];
     [diag setObject:@(inserted) forKey:@"inserted"];
     [diag setObject:@(removed) forKey:@"removedFromHome"];
+    [diag setObject:@(stripped) forKey:@"strippedOldFolders"];
+    [diag setObject:@(pageCountBefore) forKey:@"pageCountBefore"];
+    [diag setObject:@(newPages.count) forKey:@"pageCountAfter"];
+    [diag setObject:@(([newPages.firstObject isKindOfClass:[NSArray class]] ? [newPages.firstObject count] : 0)) forKey:@"page0Count"];
     [diag setObject:@(allSelected.count) forKey:@"selectedApps"];
     [diag setObject:@(appDict) forKey:@"appEntriesAreDict"];
     [diag setObject:(folderTemplate ? @"YES" : @"NO") forKey:@"usedNativeFolderTemplate"];
