@@ -2,12 +2,20 @@
 #import "ITPrefsManager.h"
 #import <objc/runtime.h>
 
+// 图标私有 API(iPhone format=10)
+@interface UIImage (ITPrivate)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(NSInteger)format scale:(double)scale;
+@end
+
 @interface ITFolderDetailVC ()
 @property (nonatomic, assign) NSUInteger folderIndex;
 @property (nonatomic, strong) NSString *folderName;
 @property (nonatomic, strong) NSMutableArray<NSString *> *selected;   // bundleID,有序
-@property (nonatomic, strong) NSArray<NSString *> *allBundleIDs;      // 全部已安装应用
-@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *nameMap;
+@property (nonatomic, strong) NSArray<NSString *> *allBundleIDs;      // 全部已安装应用(bundleID)
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *nameMap;   // bid -> 显示名
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *iconCache;  // bid -> 图标
+@property (nonatomic, strong) NSArray<NSString *> *visible;           // 当前显示的(搜索过滤后)
+@property (nonatomic, strong) UISearchBar *searchBar;
 @end
 
 @implementation ITFolderDetailVC
@@ -18,12 +26,13 @@
         _folderIndex = index;
         _folderName = name;
         _selected = [[ITPrefsManager appsInFolderAtIndex:index] mutableCopy];
+        _iconCache = [NSMutableDictionary dictionary];
         [self loadInstalledApps];
     }
     return self;
 }
 
-#pragma mark - 枚举已安装应用(运行时调用,避免私有头依赖)
+#pragma mark - 枚举已安装应用 + 名称(iOS 16 用 localizedNameForContext:)
 
 - (void)loadInstalledApps {
     NSMutableDictionary *names = [NSMutableDictionary dictionary];
@@ -31,27 +40,68 @@
     id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
     NSArray *apps = [workspace performSelector:@selector(allApplications)];
 
+    SEL nameSel = @selector(localizedNameForContext:);
+    BOOL hasContextName = [objc_getClass("LSApplicationProxy") instancesRespondToSelector:nameSel];
+
     for (id app in apps) {
         NSString *bid = [app performSelector:@selector(applicationIdentifier)];
-        NSString *nm = [app performSelector:@selector(localizedName)];
-        if (bid.length) {
-            [names setObject:(nm.length ? nm : bid) forKey:bid];
+        if (!bid.length) {
+            bid = [app performSelector:@selector(bundleIdentifier)];
         }
+        if (!bid.length) continue;
+
+        NSString *nm = nil;
+        if (hasContextName) {
+            nm = [app performSelector:nameSel withObject:nil];
+        }
+        if (!nm.length && [app respondsToSelector:@selector(localizedName)]) {
+            nm = [app performSelector:@selector(localizedName)];
+        }
+        [names setObject:(nm.length ? nm : bid) forKey:bid];
     }
+
     self.nameMap = names;
     self.allBundleIDs = [[names allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
         return [names[a] compare:names[b] options:NSCaseInsensitiveSearch];
     }];
+    self.visible = self.allBundleIDs;
 }
 
-- (NSArray *)availableApps {
-    NSMutableArray *result = [NSMutableArray array];
-    for (NSString *bid in self.allBundleIDs) {
-        if (![self.selected containsObject:bid]) {
-            [result addObject:bid];
-        }
+- (UIImage *)iconForBundleID:(NSString *)bid {
+    UIImage *cached = [self.iconCache objectForKey:bid];
+    if (cached) return cached;
+    UIImage *img = [UIImage _applicationIconImageForBundleIdentifier:bid format:10 scale:[UIScreen mainScreen].scale];
+    if (img) {
+        [self.iconCache setObject:img forKey:bid];
     }
-    return result;
+    return img;
+}
+
+- (NSString *)displayNameFor:(NSString *)bid {
+    return [self.nameMap objectForKey:bid] ?: bid;
+}
+
+#pragma mark - 搜索过滤
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    if (searchText.length == 0) {
+        self.visible = self.allBundleIDs;
+    } else {
+        NSMutableArray *result = [NSMutableArray array];
+        for (NSString *bid in self.allBundleIDs) {
+            NSString *nm = [self displayNameFor:bid];
+            if ([nm rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [bid rangeOfString:searchText options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [result addObject:bid];
+            }
+        }
+        self.visible = result;
+    }
+    [self.tableView reloadData];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
 }
 
 #pragma mark - 生命周期
@@ -59,6 +109,12 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.folderName;
+
+    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44)];
+    self.searchBar.placeholder = @"搜索应用";
+    self.searchBar.delegate = self;
+    self.tableView.tableHeaderView = self.searchBar;
+
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithTitle:@"排序" style:UIBarButtonItemStylePlain
         target:self action:@selector(toggleEdit:)];
@@ -78,49 +134,65 @@
 #pragma mark - 数据源
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 3;
+    return 2;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.selected.count;
-    if (section == 1) return [self availableApps].count;
-    return 1;
+    return (section == 0) ? self.selected.count : self.visible.count;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"已加入(拖动排序 / 左滑移除)";
-    if (section == 1) return @"可添加的应用";
-    return @"";
-}
-
-- (NSString *)displayNameFor:(NSString *)bid {
-    return self.nameMap[bid] ?: bid;
+    return @"所有应用(点击行或开关加入文件夹)";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     static NSString *cellID = @"ITFolderCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellID];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
     }
 
-    if (indexPath.section == 0) {
-        NSString *bid = self.selected[indexPath.row];
-        cell.textLabel.text = [self displayNameFor:bid];
-        cell.textLabel.textColor = [UIColor labelColor];
-        cell.showsReorderControl = YES;
-    } else if (indexPath.section == 1) {
-        NSString *bid = [self availableApps][indexPath.row];
-        cell.textLabel.text = [self displayNameFor:bid];
-        cell.textLabel.textColor = [UIColor labelColor];
+    NSString *bid;
+    BOOL isSelectedSection = (indexPath.section == 0);
+    if (isSelectedSection) {
+        bid = self.selected[indexPath.row];
     } else {
-        cell.textLabel.text = @"重命名文件夹";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
+        bid = self.visible[indexPath.row];
     }
+
+    cell.textLabel.text = [self displayNameFor:bid];
+    cell.detailTextLabel.text = bid;
+    cell.imageView.image = [self iconForBundleID:bid];
+    cell.showsReorderControl = isSelectedSection;
+
+    // 右侧开关: 是否在该文件夹
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = [self.selected containsObject:bid];
+    objc_setAssociatedObject(sw, "it_bid", bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = sw;
+
     return cell;
 }
 
-#pragma mark - 编辑:只允许第 0 段拖动 / 删除
+#pragma mark - 开关: 加入 / 移除
+
+- (void)switchChanged:(UISwitch *)sender {
+    NSString *bid = objc_getAssociatedObject(sender, "it_bid");
+    if (!bid.length) return;
+    if (sender.on) {
+        if (![self.selected containsObject:bid]) {
+            [self.selected addObject:bid];
+        }
+    } else {
+        [self.selected removeObject:bid];
+    }
+    [self persist];
+    [self.tableView reloadData];
+}
+
+#pragma mark - 编辑: 只允许第 0 段拖动 / 删除
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
     return indexPath.section == 0;
@@ -153,45 +225,23 @@
     if (editingStyle == UITableViewCellEditingStyleDelete && indexPath.section == 0) {
         [self.selected removeObjectAtIndex:indexPath.row];
         [tableView deleteRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
-        [tableView insertRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:[self availableApps].count - 1 inSection:1]]
-                         withRowAnimation:UITableViewRowAnimationAutomatic];
         [self persist];
     }
 }
 
-#pragma mark - 点击:添加应用 / 重命名
+#pragma mark - 点击行: 切换加入状态
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-
-    if (indexPath.section == 1) {
-        NSString *bid = [self availableApps][indexPath.row];
+    NSString *bid = (indexPath.section == 0) ? self.selected[indexPath.row] : self.visible[indexPath.row];
+    BOOL nowOn = ![self.selected containsObject:bid];
+    if (nowOn) {
         [self.selected addObject:bid];
-        [self persist];
-        [tableView reloadData];
-    } else if (indexPath.section == 2) {
-        [self showRenameAlert];
+    } else {
+        [self.selected removeObject:bid];
     }
-}
-
-- (void)showRenameAlert {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名文件夹"
-                                                                   message:nil
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.text = self.folderName;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSString *newName = alert.textFields.firstObject.text;
-        if (newName.length) {
-            [ITPrefsManager renameFolderAtIndex:weakSelf.folderIndex to:newName];
-            weakSelf.folderName = newName;
-            weakSelf.title = newName;
-        }
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    [self persist];
+    [self.tableView reloadData];
 }
 
 @end
