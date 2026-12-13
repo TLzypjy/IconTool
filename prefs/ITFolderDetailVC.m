@@ -37,7 +37,9 @@
     NSMutableDictionary *names = [NSMutableDictionary dictionary];
     Class workspaceClass = objc_getClass("LSApplicationWorkspace");
     id workspace = [workspaceClass performSelector:@selector(defaultWorkspace)];
-    NSArray *apps = [workspace performSelector:@selector(allApplications)];
+    // allApplications 含大量 XPC 后台 service(AAUIViewService 等,无图标不显示在桌面);
+    // allInstalledApplications 才是真正的桌面 App(用户 + 系统内置)
+    NSArray *apps = [workspace performSelector:@selector(allInstalledApplications)];
 
     SEL nameSel = @selector(localizedNameForContext:);
     BOOL hasContextName = [objc_getClass("LSApplicationProxy") instancesRespondToSelector:nameSel];
@@ -230,8 +232,11 @@
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (editingStyle == UITableViewCellEditingStyleDelete && indexPath.section == 0) {
         [self.selected removeObjectAtIndex:indexPath.row];
-        [tableView deleteRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+        // 不能用 deleteRows 单行动画: 删除后该 App 会回到可用池,
+        // 底部 section 行数 +1 却没声明 insert,系统校验行数不一致直接抛异常闪退。
+        // 两段联动,直接 reloadData 最稳。
         [self persist];
+        [self.tableView reloadData];
     }
 }
 
