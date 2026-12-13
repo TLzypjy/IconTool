@@ -87,6 +87,9 @@ static char kITSpecFingerprintKey;
                                                              cell:PSButtonCell
                                                              edit:Nil];
         spec->action = @selector(openFolder:);
+        // 文件夹行标记:点击/左滑时按"在表格中的实际位置"定位真实 index,
+        // 不依赖 folderIndex 缓存值(reloadSpecifiers 后会与数据错位)。
+        [spec setProperty:@YES forKey:@"itFolderRow"];
         [spec setProperty:@(idx) forKey:@"folderIndex"];
         [spec setProperty:name forKey:@"folderName"];
         [specs insertObject:spec atIndex:(anchor + idx)];
@@ -104,6 +107,28 @@ static char kITSpecFingerprintKey;
     // 不直接写 _specifiers=nil —— 那会写坏对象内存导致闪退。
     objc_setAssociatedObject(self, &kITSpecFingerprintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self reloadSpecifiers];
+}
+
+// 用文件夹行在当前 specifiers 数组中的实际位置定位真实 index。
+// 绝不用 specifier 上缓存的 folderIndex —— reloadSpecifiers 重建后它会与
+// ITPrefsManager 的 folders 数组错位(点文件夹2拿到0→存进文件夹1)。
+// 文件夹行由 insertFolderSpecifiersInto: 连续插入,第 N 个文件夹行就是 folders[N]。
+- (NSUInteger)it_folderIndexForSpecifier:(PSSpecifier *)target {
+    NSArray *specs = [self specifiers];   // 触发重建,确保是最新数组
+    NSUInteger folderPos = 0;
+    NSUInteger nameMatch = NSNotFound;
+    NSString *targetName = [target propertyForKey:@"folderName"];
+    for (PSSpecifier *s in specs) {
+        if (![s isKindOfClass:[PSSpecifier class]]) continue;
+        if ([s propertyForKey:@"itFolderRow"] == nil) continue;
+        if (s == target) return folderPos;   // 指针命中,最准
+        NSString *sn = [s propertyForKey:@"folderName"];
+        if (targetName && [sn isEqualToString:targetName] && nameMatch == NSNotFound) {
+            nameMatch = folderPos;           // 对象被重建时按名字在当前数组里找位置
+        }
+        folderPos++;
+    }
+    return nameMatch;
 }
 
 #pragma mark - 创建 / 打开
@@ -126,24 +151,22 @@ static char kITSpecFingerprintKey;
     NSString *name = [specifier propertyForKey:@"folderName"] ?: @"文件夹";
     NSArray *folders = [ITPrefsManager folders];
 
-    // 以文件夹名反查真实 index 为准。specifier 上缓存的 folderIndex 可能因
-    // reloadSpecifiers 重建后与当前数据错位,导致点文件夹2仍打开文件夹1。
-    NSUInteger index = NSNotFound;
-    for (NSUInteger i = 0; i < folders.count; i++) {
-        NSDictionary *f = folders[i];
-        if (![f isKindOfClass:[NSDictionary class]]) continue;
-        NSString *n = [f objectForKey:@"name"] ?: @"";
-        if ([n isEqualToString:name]) { index = i; break; }
-    }
-    // 名字没匹配上才退回 specifier 里存的 index
+    // 主判据:文件夹行在表格中的实际位置。这是唯一不会因 reload 错位的值。
+    NSUInteger index = [self it_folderIndexForSpecifier:specifier];
+    // 兜底:名字精确匹配(仅当位置没定位到)。绝不退回缓存的 folderIndex —— 那正是错位根源。
     if (index == NSNotFound) {
-        index = [[specifier propertyForKey:@"folderIndex"] unsignedIntegerValue];
+        for (NSUInteger i = 0; i < folders.count; i++) {
+            NSDictionary *f = folders[i];
+            if (![f isKindOfClass:[NSDictionary class]]) continue;
+            NSString *n = [f objectForKey:@"name"] ?: @"";
+            if ([n isEqualToString:name]) { index = i; break; }
+        }
     }
-    if (index >= folders.count) return;  // 越界保护
+    if (index >= folders.count) return;  // 越界保护(含 NSNotFound)
 
     NSString *realName = [[folders[index] objectForKey:@"name"] ?: name copy];
 
-    // 诊断:记录点击的名字、反查到的 index、真实文件夹列表
+    // 诊断:记录点击的名字、位置定位到的 index、真实文件夹列表
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
     [diag setObject:@"openFolder" forKey:@"event"];
     [diag setObject:name forKey:@"clickedName"];
@@ -161,7 +184,7 @@ static char kITSpecFingerprintKey;
 
 - (BOOL)isFolderSpecifierAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    return (spec && [spec propertyForKey:@"folderIndex"] != nil);
+    return (spec && [spec propertyForKey:@"itFolderRow"] != nil);
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -170,8 +193,10 @@ static char kITSpecFingerprintKey;
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
-    if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return nil;
-    NSUInteger index = [[spec propertyForKey:@"folderIndex"] unsignedIntegerValue];
+    if (!spec || [spec propertyForKey:@"itFolderRow"] == nil) return nil;
+    // 在 self 活着时用位置算出真实 index,handler 里只捕获标量(修缓存错位 + 不捕获 self)。
+    NSUInteger index = [self it_folderIndexForSpecifier:spec];
+    if (index == NSNotFound) return nil;
 
     // 只捕获标量 index(值拷贝),绝不捕获 self。
     UIContextualAction *renameAction =
