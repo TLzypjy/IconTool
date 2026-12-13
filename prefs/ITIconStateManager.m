@@ -68,7 +68,9 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
 // 递归建立 bid -> 原始条目映射(含文件夹内部),供组装文件夹时复用真机原始结构。
 + (void)collectEntryMap:(id)node into:(NSMutableDictionary *)map {
-    if ([node isKindOfClass:[NSArray class]]) {
+    if ([node isKindOfClass:NSString.class]) {
+        if (!map[node]) map[node] = node;
+    } else if ([node isKindOfClass:[NSArray class]]) {
         for (id item in (NSArray *)node) [self collectEntryMap:item into:map];
     } else if ([node isKindOfClass:[NSDictionary class]]) {
         NSString *bid = [self bundleIDOfEntry:node];
@@ -142,14 +144,19 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return stripped;
 }
 
-// 每页容量:取原状态里图标最多的一页(14PM 是 4x6=24)。
-// 页内图标是顺序排布的,不存在中间空洞,所以"count < capacity"就等于该页有空位。
-+ (NSUInteger)pageCapacityInPages:(NSArray *)pages {
-    NSUInteger capacity = 1;
-    for (NSArray *p in pages) {
-        if ([p isKindOfClass:[NSArray class]] && p.count > capacity) capacity = p.count;
+// 14 Pro Max 标准桌面。组件在 plist 中仅是一项，但占用多个格子。
++ (NSUInteger)occupiedSlots:(NSArray *)page {
+    NSUInteger used = 0;
+    for (id item in page) {
+        if (![item isKindOfClass:NSDictionary.class]) { used++; continue; }
+        NSString *size = item[@"gridSize"];
+        if ([size isEqual:@"large"]) used += 16;
+        else if ([size isEqual:@"medium"]) used += 8;
+        else if ([size isEqual:@"small"]) used += 4;
+        else if (size || [item[@"elementType"] isEqual:@"widget"]) return NSNotFound;
+        else used++;
     }
-    return capacity;
+    return used;
 }
 
 // 把文件夹逐个塞进"第一个还有空位的页"末尾:第一页有位置就进第一页,
@@ -166,7 +173,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         for (NSUInteger i = 0; i < pages.count; i++) {
             NSMutableArray *page = pages[i];
             if (![page isKindOfClass:[NSMutableArray class]]) continue;
-            if (page.count < capacity) {
+            if ([self occupiedSlots:page] < capacity) {
                 target = page;
                 pageIndex = i;
                 break;
@@ -332,8 +339,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
             return NO;
         }
     }
-    // 容量要在移除图标之前量,否则全部页都变短时容量会被低估。
-    NSUInteger pageCapacity = [self pageCapacityInPages:pages];
+    NSUInteger pageCapacity = 4 * 6;
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
     // folderTemplate 只作为"结构与键名"参考;app 条目本身仍复用各自原始对象。
@@ -343,6 +349,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     for (NSArray *page in clean[@"iconLists"]) {
         if (![page isKindOfClass:[NSArray class]]) continue;
         for (id entry in page) {
+            if ([entry isKindOfClass:NSDictionary.class] && (entry[@"gridSize"] || entry[@"widgetIdentifier"])) continue;
             if ([self bundleIDOfEntry:entry] && ![self isFolderEntry:entry]) {
                 appDict = [entry isKindOfClass:[NSDictionary class]];
                 foundSample = YES;
@@ -421,6 +428,21 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSUInteger pageCountBefore = pages.count;
     NSMutableArray *landing = [NSMutableArray array];
     [self appendFolders:folderEntries toPages:pages capacity:pageCapacity landing:landing];
+    NSMutableArray *pageIDs = state[@"listUniqueIdentifiers"];
+    if (pages.count > pageCountBefore && [pageIDs isKindOfClass:NSMutableArray.class] && pageIDs.count == pageCountBefore) {
+        while (pageIDs.count < pages.count) [pageIDs addObject:NSUUID.UUID.UUIDString];
+    }
+    NSMutableArray *usage = [NSMutableArray array];
+    for (NSArray *page in pages) {
+        NSUInteger slots = [self occupiedSlots:page];
+        [usage addObject:@(slots == NSNotFound ? -1 : (NSInteger)slots)];
+        if (slots != NSNotFound && slots > pageCapacity) {
+            diag[@"error"] = @"PAGE_OVERFLOW";
+            [diag writeToFile:kDiagPath atomically:YES];
+            return NO;
+        }
+    }
+    diag[@"pageSlotsUsed"] = usage;
     [state setObject:pages forKey:@"iconLists"];
     NSUInteger inserted = folderEntries.count;
 

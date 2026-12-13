@@ -1,6 +1,6 @@
 Package: com.ishii.icontool
 Name: IconTool
-Version: 0.2.4
+Version: 0.2.5
 Architecture: iphoneos-arm64
 Depends: preferenceloader, mobilesubstrate (>= 0.9.7100)
 Description: iOS 桌面图标整理插件 - 文件夹写入桌面布局
