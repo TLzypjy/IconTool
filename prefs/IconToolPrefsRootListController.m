@@ -96,12 +96,13 @@ extern char **environ;
     if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return nil;
     NSUInteger index = [[spec propertyForKey:@"folderIndex"] unsignedIntegerValue];
 
-    __weak typeof(self) weakSelf = self;
+    // strong 捕获 self: Preferences 在弹窗 dismiss 期间可能重建 root controller,
+    // 用 __weak 会拿到僵尸对象,给它发消息直接 unrecognized selector 闪退。
     UIContextualAction *renameAction =
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
                                                 title:@"重命名"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  [weakSelf renameFolderAtIndex:index];
+                                                  [self renameFolderAtIndex:index];
                                                   completion(YES);
                                               }];
     renameAction.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
@@ -110,7 +111,7 @@ extern char **environ;
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
                                                 title:@"删除"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  [weakSelf deleteFolderAtIndex:index];
+                                                  [self deleteFolderAtIndex:index];
                                                   completion(YES);
                                               }];
 
@@ -129,7 +130,6 @@ extern char **environ;
     if (index >= folders.count) return;
     NSString *old = [folders[index] objectForKey:@"name"] ?: @"";
 
-    __weak typeof(self) weakSelf = self;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重命名文件夹"
                                                                    message:nil
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -141,7 +141,7 @@ extern char **environ;
         NSString *newName = alert.textFields.firstObject.text;
         if (newName.length) {
             [ITPrefsManager renameFolderAtIndex:index to:newName];
-            [weakSelf it_refreshFolderRows];
+            [self it_refreshFolderRows];
         }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
