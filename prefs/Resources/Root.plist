@@ -64,7 +64,7 @@
 			<key>cell</key>
 			<string>PSTitleValueCell</string>
 			<key>label</key>
-			<string>版本：0.3.1</string>
+			<string>版本：0.3.2</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -79,6 +79,8 @@
 			<string>越狱源：https://tlzypjy.github.io/jb-repo/</string>
 			<key>action</key>
 			<string>it_addSource:</string>
+			<key>itSourceRow</key>
+			<true/>
 		</dict>
 	</array>
 </dict>

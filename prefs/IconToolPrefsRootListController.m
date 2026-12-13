@@ -167,7 +167,7 @@ static char kITSpecFingerprintKey;
     }
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
     BOOL snapshot = [spec propertyForKey:@"itSnapshot"] != nil;
-    BOOL source = spec && spec->action == @selector(it_addSource:);
+    BOOL source = [[spec propertyForKey:@"itSourceRow"] boolValue];
     UILabel *label = cell.textLabel;
     label.font = [UIFont preferredFontForTextStyle:(snapshot || source) ? UIFontTextStyleSubheadline : UIFontTextStyleBody];
     label.adjustsFontSizeToFitWidth = source;
@@ -176,8 +176,7 @@ static char kITSpecFingerprintKey;
         label.textColor = source ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
         return;
     }
-    NSString *folderName = [self it_folderNameAtRow:indexPath inTableView:tableView];
-    if (folderName.length) {
+    if ([[spec propertyForKey:@"itFolderRow"] boolValue]) {
         cell.textLabel.textColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
     } else if (cell.textLabel.text.length) {
         cell.textLabel.textColor = [UIColor labelColor];
