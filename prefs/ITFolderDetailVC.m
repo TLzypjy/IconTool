@@ -52,7 +52,10 @@
 
         NSString *nm = nil;
         if (hasContextName) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
             nm = [app performSelector:nameSel withObject:nil];
+#pragma clang diagnostic pop
         }
         if (!nm.length && [app respondsToSelector:@selector(localizedName)]) {
             nm = [app performSelector:@selector(localizedName)];
