@@ -57,49 +57,60 @@
 // 读桌面图标清单。大小写不敏感扫描目录,兼容 IconState/iconState 各种写法。读不到返回 nil。
 - (NSSet *)homeScreenBundleIDs {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary *state = nil;
-    NSString *foundPath = nil;
+    // 每个候选: @{@"path":路径, @"state":字典}。手机主屏 App 数量远多于车机/手表,取最多的即主屏。
+    NSMutableArray *candidates = [NSMutableArray array];
+    NSArray *exclude = @[@"cardisplay", @"carplay", @"watch", @"bridge"];  // 非主屏变体
 
-    // 1) 扫描目录下所有含 "iconstate"(忽略大小写)的 plist
+    // 1) SpringBoard 目录下所有含 iconstate 的 plist,排除车机/手表变体
     NSArray *dirs = @[
         @"/var/mobile/Library/SpringBoard",
-        @"/private/var/mobile/Library/SpringBoard",
-        @"/var/mobile/Library/Preferences"
+        @"/private/var/mobile/Library/SpringBoard"
     ];
     for (NSString *dir in dirs) {
         NSArray *files = [fm contentsOfDirectoryAtPath:dir error:nil];
         for (NSString *file in files) {
-            if ([[file lowercaseString] rangeOfString:@"iconstate"].location == NSNotFound) continue;
+            NSString *lower = [file lowercaseString];
+            if ([lower rangeOfString:@"iconstate"].location == NSNotFound) continue;
+            BOOL skip = NO;
+            for (NSString *e in exclude) {
+                if ([lower rangeOfString:e].location != NSNotFound) { skip = YES; break; }
+            }
+            if (skip) continue;
             NSString *full = [dir stringByAppendingPathComponent:file];
             NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:full];
-            if (d) { state = d; foundPath = full; break; }
+            if (d) [candidates addObject:@{ @"path": full, @"state": d }];
         }
-        if (state) break;
     }
 
     // 2) com.apple.springboard.plist 里的 iconState 键(键名忽略大小写)
-    if (!state) {
-        NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
-        for (NSString *key in sb) {
-            if ([[key lowercaseString] isEqualToString:@"iconstate"] &&
-                [sb[key] isKindOfClass:[NSDictionary class]]) {
-                state = sb[key]; foundPath = key; break;
-            }
+    NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
+    for (NSString *key in sb) {
+        if ([[key lowercaseString] isEqualToString:@"iconstate"] &&
+            [sb[key] isKindOfClass:[NSDictionary class]]) {
+            [candidates addObject:@{ @"path": key, @"state": sb[key] }];
         }
     }
-    if (!state) return nil;
 
-    NSMutableSet *set = [NSMutableSet set];
-    [self collectBundleIDsFrom:state into:set];
+    // 3) 解析所有候选,取 bundleID 最多的(主屏)
+    NSSet *best = nil;
+    NSString *bestPath = nil;
+    NSMutableArray *candidateLog = [NSMutableArray array];
+    for (NSDictionary *c in candidates) {
+        NSMutableSet *s = [NSMutableSet set];
+        [self collectBundleIDsFrom:c[@"state"] into:s];
+        [candidateLog addObject:@{ @"path": c[@"path"], @"count": @(s.count) }];
+        if (!best || s.count > best.count) { best = s; bestPath = c[@"path"]; }
+    }
 
-    // 诊断: 把找到的路径 + 解析条数写到文件,便于排查
+    // 诊断: 路径 + 每个候选数量 + 最终 bundleID
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
-    [diag setObject:(foundPath ?: @"unknown") forKey:@"foundPath"];
-    [diag setObject:@(set.count) forKey:@"bundleCount"];
-    [diag setObject:[[set allObjects] sortedArrayUsingSelector:@selector(compare:)] forKey:@"bundleIDs"];
+    [diag setObject:(bestPath ?: @"unknown") forKey:@"foundPath"];
+    [diag setObject:@(best.count) forKey:@"bundleCount"];
+    [diag setObject:candidateLog forKey:@"candidates"];
+    [diag setObject:(best.count ? [[best allObjects] sortedArrayUsingSelector:@selector(compare:)] : @[]) forKey:@"bundleIDs"];
     [diag writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.debug.plist" atomically:YES];
 
-    return set.count ? set : nil;
+    return best.count ? best : nil;
 }
 
 #pragma mark - 枚举应用 + 名称(iOS 16 用 localizedNameForContext:)
