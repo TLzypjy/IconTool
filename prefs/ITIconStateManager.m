@@ -142,36 +142,44 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return stripped;
 }
 
-// 重新分页:把剩余图标 + 待插入的文件夹条目按每页容量重新切块。
-// 每页容量取原状态里最大的一页(14PM 为 24),保证不会出现"超出容量被丢弃"的图标。
-// 顺序保持不变,文件夹排在第一页最前面 —— 一定可见、一定被 SpringBoard 接受。
-+ (NSMutableArray *)repackPages:(NSMutableArray *)pages leadingEntries:(NSArray *)leading {
-    NSUInteger capacity = 24;
+// 每页容量:取原状态里图标最多的一页(14PM 是 4x6=24)。
+// 页内图标是顺序排布的,不存在中间空洞,所以"count < capacity"就等于该页有空位。
++ (NSUInteger)pageCapacityInPages:(NSArray *)pages {
+    NSUInteger capacity = 1;
     for (NSArray *p in pages) {
         if ([p isKindOfClass:[NSArray class]] && p.count > capacity) capacity = p.count;
     }
+    return capacity;
+}
 
-    NSMutableArray *flat = [NSMutableArray array];
-    for (NSArray *p in pages) {
-        if (![p isKindOfClass:[NSArray class]]) continue;
-        for (id e in p) [flat addObject:e];
-    }
-
-    NSMutableArray *all = [NSMutableArray array];
-    if (leading.count) [all addObjectsFromArray:leading];
-    [all addObjectsFromArray:flat];
-
-    NSMutableArray *out = [NSMutableArray array];
-    NSMutableArray *cur = nil;
-    for (id e in all) {
-        if (cur == nil || cur.count >= capacity) {
-            cur = [NSMutableArray array];
-            [out addObject:cur];
+// 把文件夹逐个塞进"第一个还有空位的页"末尾:第一页有位置就进第一页,
+// 否则第二页、第三页……全满才新建一页。
+// 不重排已有图标 —— 用户手动摆的位置必须原样保留。
++ (void)appendFolders:(NSArray *)folderEntries
+              toPages:(NSMutableArray *)pages
+             capacity:(NSUInteger)capacity
+              landing:(NSMutableArray *)landing {
+    if (capacity < 1) capacity = 24;
+    for (id folder in folderEntries) {
+        NSMutableArray *target = nil;
+        NSUInteger pageIndex = 0;
+        for (NSUInteger i = 0; i < pages.count; i++) {
+            NSMutableArray *page = pages[i];
+            if (![page isKindOfClass:[NSMutableArray class]]) continue;
+            if (page.count < capacity) {
+                target = page;
+                pageIndex = i;
+                break;
+            }
         }
-        [cur addObject:e];
+        if (!target) {
+            target = [NSMutableArray array];
+            [pages addObject:target];
+            pageIndex = pages.count - 1;
+        }
+        [target addObject:folder];
+        if (landing) [landing addObject:@(pageIndex)];
     }
-    if (out.count == 0) [out addObject:[NSMutableArray array]];
-    return out;
 }
 
 #pragma mark - 文件夹条目构造
@@ -321,6 +329,8 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
             [pages replaceObjectAtIndex:i withObject:[NSMutableArray array]];
         }
     }
+    // 容量要在移除图标之前量,否则全部页都变短时容量会被低估。
+    NSUInteger pageCapacity = [self pageCapacityInPages:pages];
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
     // folderTemplate 只作为"结构与键名"参考;app 条目本身仍复用各自原始对象。
@@ -360,9 +370,9 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSUInteger stripped = [self stripFoldersNamed:ourNames fromPages:pages];
     NSUInteger removed = [self removeTopLevelBids:allSelected fromPages:pages];
 
-    // 组装文件夹条目(放第一页最前面:被收走的 app 会让页面留空洞,
-    // 而每页图标数有硬上限;直接 append 到已满的第一页会被 SpringBoard 丢弃 ——
-    // 这正是"建了文件夹2 但桌面只有文件夹1"的根因)。
+    // 组装文件夹条目。落位规则:塞进"第一个还有空位的页"的末尾 ——
+    // 第一页有位置就在第一页,没位置才去第二页,以此类推;全满才新建页。
+    // 绝不重排已有图标,用户手动摆的位置原样保留。
     NSMutableArray *writtenFolders = [NSMutableArray array];   // 诊断:实际写入的文件夹结构
     NSMutableArray *folderEntries = [NSMutableArray array];
     for (NSDictionary *f in folders) {
@@ -385,9 +395,15 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     }
 
     NSUInteger pageCountBefore = pages.count;
-    NSMutableArray *newPages = [self repackPages:pages leadingEntries:folderEntries];
-    [state setObject:newPages forKey:@"iconLists"];
+    NSMutableArray *landing = [NSMutableArray array];
+    [self appendFolders:folderEntries toPages:pages capacity:pageCapacity landing:landing];
+    [state setObject:pages forKey:@"iconLists"];
     NSUInteger inserted = folderEntries.count;
+
+    // 诊断:每个文件夹最终落在第几页
+    for (NSUInteger i = 0; i < writtenFolders.count && i < landing.count; i++) {
+        [writtenFolders[i] setObject:landing[i] forKey:@"landedPage"];
+    }
 
     // 按原格式写回(binary plist)。
     NSError *err = nil;
@@ -409,8 +425,9 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     [diag setObject:@(removed) forKey:@"removedFromHome"];
     [diag setObject:@(stripped) forKey:@"strippedOldFolders"];
     [diag setObject:@(pageCountBefore) forKey:@"pageCountBefore"];
-    [diag setObject:@(newPages.count) forKey:@"pageCountAfter"];
-    [diag setObject:@(([newPages.firstObject isKindOfClass:[NSArray class]] ? [newPages.firstObject count] : 0)) forKey:@"page0Count"];
+    [diag setObject:@(pages.count) forKey:@"pageCountAfter"];
+    [diag setObject:@(pageCapacity) forKey:@"pageCapacity"];
+    [diag setObject:@(([pages.firstObject isKindOfClass:[NSArray class]] ? [pages.firstObject count] : 0)) forKey:@"page0Count"];
     [diag setObject:@(allSelected.count) forKey:@"selectedApps"];
     [diag setObject:@(appDict) forKey:@"appEntriesAreDict"];
     [diag setObject:(folderTemplate ? @"YES" : @"NO") forKey:@"usedNativeFolderTemplate"];
