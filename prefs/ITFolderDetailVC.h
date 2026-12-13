@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-@interface ITFolderDetailVC : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface ITFolderDetailVC : UITableViewController
 
 - (instancetype)initWithFolderIndex:(NSUInteger)index name:(NSString *)name;
 
