@@ -160,21 +160,55 @@ static void ITScaleContents(SBIconView *view, BOOL inside) {
     [CATransaction commit];
     if (inside) ITMark(@"folderContentScaled");
 }
+// 动画代理视图未必带 Folder 位置。仅在内部文件夹过渡期间标记，结束后按真实位置恢复。
+static char ITZoomOwner, ITZoomViews;
+static BOOL ITNeedsScale(SBIconView *view) {
+    return objc_getAssociatedObject(view, &ITZoomOwner) != nil || ITInFolder(view);
+}
+%group ITInnerZoom
+%hook _SBInnerFolderIconZoomAnimator
+- (void)_calculateZoomedOffset:(CGPoint *)offset scale:(CGPoint *)scale forIcon:(id)icon withView:(id)view {
+    if ([view isKindOfClass:NSClassFromString(@"SBIconView")] && ![icon isKindOfClass:NSClassFromString(@"SBFolderIcon")]) {
+        NSHashTable *views = objc_getAssociatedObject(self, &ITZoomViews);
+        if (!views) {
+            views = [NSHashTable weakObjectsHashTable];
+            objc_setAssociatedObject(self, &ITZoomViews, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [views addObject:view];
+        objc_setAssociatedObject(view, &ITZoomOwner, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ITScaleContents(view, YES);
+        ITMark(@"zoomViewScaled");
+    } else ITMark(@"zoomViewOther");
+    %orig;
+}
+- (void)_cleanupAnimation {
+    NSHashTable *views = objc_getAssociatedObject(self, &ITZoomViews);
+    %orig;
+    for (SBIconView *view in views.allObjects) {
+        if (objc_getAssociatedObject(view, &ITZoomOwner) != views) continue;
+        objc_setAssociatedObject(view, &ITZoomOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ITScaleContents(view, ITInFolder(view));
+    }
+    objc_setAssociatedObject(self, &ITZoomViews, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ITMark(@"zoomFinished");
+}
+%end
+%end
 %group ITLocationScale
 %hook SBIconView
 - (void)setLocation:(NSString *)location {
     %orig;
-    if (location) ITScaleContents(self, ITFolderLocation(location));
+    if (location) ITScaleContents(self, ITFolderLocation(location) || objc_getAssociatedObject(self, &ITZoomOwner) != nil);
 }
 %end
 %end
 %hook SBIconView
 - (void)didMoveToSuperview {
     %orig;
-    if (self.superview) ITScaleContents(self, ITInFolder(self));
+    if (self.superview) ITScaleContents(self, ITNeedsScale(self));
 }
 - (void)layoutSubviews {
-    ITScaleContents(self, ITInFolder(self));
+    ITScaleContents(self, ITNeedsScale(self));
     %orig;
 }
 %end
@@ -226,6 +260,11 @@ static void ITScaleContents(SBIconView *view, BOOL inside) {
             ITMark(@"layoutProviderAvailable");
         }
         if (grid.percent != 100) {
+            Class animator = NSClassFromString(@"_SBInnerFolderIconZoomAnimator");
+            if ([animator instancesRespondToSelector:@selector(_calculateZoomedOffset:scale:forIcon:withView:)] && [animator instancesRespondToSelector:@selector(_cleanupAnimation)]) {
+                %init(ITInnerZoom);
+                ITMark(@"innerZoomAvailable");
+            }
             if ([NSClassFromString(@"SBIconView") instancesRespondToSelector:@selector(setLocation:)]) {
                 %init(ITLocationScale);
             }
