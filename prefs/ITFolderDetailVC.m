@@ -96,7 +96,7 @@
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
     [diag setObject:(foundPath ?: @"unknown") forKey:@"foundPath"];
     [diag setObject:@(set.count) forKey:@"bundleCount"];
-    [diag setObject:[set sortedArrayUsingSelector:@selector(compare:)] forKey:@"bundleIDs"];
+    [diag setObject:[[set allObjects] sortedArrayUsingSelector:@selector(compare:)] forKey:@"bundleIDs"];
     [diag writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.debug.plist" atomically:YES];
 
     return set.count ? set : nil;
