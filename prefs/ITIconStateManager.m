@@ -230,15 +230,16 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     if (templateListType) listType = templateListType;
     [folder setObject:listType forKey:@"listType"];
 
-    // 名字写全所有SpringBoard可能读取的键,值一律为设置面板里的名字。
-    [folder setObject:name forKey:@"displayName"];
-    [folder setObject:name forKey:@"name"];
-    [folder setObject:name forKey:@"folderName"];
-    [folder setObject:name forKey:@"title"];
-
-    // 列表键:iconList / iconLists 同时写,兼容真机不同版本。
-    [folder setObject:entries forKey:@"iconList"];
-    [folder setObject:@[entries] forKey:@"iconLists"];
+    folder[@"displayName"] = name;
+    folder[@"defaultDisplayName"] = name;
+    NSMutableArray *lists = [NSMutableArray array];
+    NSMutableArray *listIDs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < entries.count; i += 9) {
+        [lists addObject:[entries subarrayWithRange:NSMakeRange(i, MIN(9u, entries.count - i))]];
+        [listIDs addObject:NSUUID.UUID.UUIDString];
+    }
+    folder[@"iconLists"] = lists;
+    folder[@"listUniqueIdentifiers"] = listIDs;
     return folder;
 }
 
@@ -326,7 +327,9 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     }
     for (NSUInteger i = 0; i < pages.count; i++) {
         if (![[pages objectAtIndex:i] isKindOfClass:[NSMutableArray class]]) {
-            [pages replaceObjectAtIndex:i withObject:[NSMutableArray array]];
+            diag[@"error"] = @"UNKNOWN_PAGE_FORMAT";
+            [diag writeToFile:kDiagPath atomically:YES];
+            return NO;
         }
     }
     // 容量要在移除图标之前量,否则全部页都变短时容量会被低估。
@@ -351,6 +354,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
     // 干净状态里的 bid -> 条目映射(供组装文件夹复用真机原始结构)。
     NSMutableDictionary *entryMap = [NSMutableDictionary dictionary];
+    [self collectEntryMap:cur[@"iconLists"] into:entryMap];
     [self collectEntryMap:clean into:entryMap];
 
     // 面板数据:所有被选中的 app。
@@ -378,22 +382,42 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     for (NSDictionary *f in folders) {
         NSString *name = [f objectForKey:@"name"] ?: @"未命名";
         NSArray *apps = [f objectForKey:@"apps"] ?: @[];
-        NSDictionary *folder = [self makeFolderNamed:name
+        if (!apps.count) continue;
+        NSMutableDictionary *folder = [self makeFolderNamed:name
                                                 bids:apps
                                            entryMap:entryMap
                                             template:folderTemplate
                                    appEntriesAreDict:appDict];
+        folder[@"uniqueIdentifier"] = f[@"id"];
         [folderEntries addObject:folder];
         // 诊断只记键名和名字,不记整棵 app 树(太大)。
         NSMutableDictionary *sum = [NSMutableDictionary dictionary];
         [sum setObject:name forKey:@"requestedName"];
         [sum setObject:[folder objectForKey:@"displayName"] ?: @"" forKey:@"displayName"];
-        [sum setObject:[folder objectForKey:@"name"] ?: @"" forKey:@"name"];
+        sum[@"uniqueIdentifier"] = folder[@"uniqueIdentifier"];
+        sum[@"listUniqueIdentifiers"] = folder[@"listUniqueIdentifiers"];
         [sum setObject:[[folder allKeys] sortedArrayUsingSelector:@selector(compare:)] forKey:@"keys"];
         [sum setObject:@(apps.count) forKey:@"appCount"];
         [writtenFolders addObject:sum];
     }
 
+    NSMutableSet *identifiers = [NSMutableSet set];
+    NSMutableSet *seenApps = [NSMutableSet set];
+    for (NSDictionary *entry in folderEntries) {
+        NSString *fid = entry[@"uniqueIdentifier"];
+        NSMutableArray *actual = [NSMutableArray array];
+        for (NSArray *list in entry[@"iconLists"]) {
+            for (id icon in list) [actual addObject:[self bundleIDOfEntry:icon] ?: @""];
+        }
+        if ([identifiers containsObject:fid] || ![actual isEqual:[ITPrefsManager appsInFolderWithID:fid]] ||
+            [seenApps intersectsSet:[NSSet setWithArray:actual]]) {
+            diag[@"error"] = @"FOLDER_MEMBERSHIP_CONFLICT";
+            [diag writeToFile:kDiagPath atomically:YES];
+            return NO;
+        }
+        [identifiers addObject:fid];
+        [seenApps addObjectsFromArray:actual];
+    }
     NSUInteger pageCountBefore = pages.count;
     NSMutableArray *landing = [NSMutableArray array];
     [self appendFolders:folderEntries toPages:pages capacity:pageCapacity landing:landing];
@@ -411,7 +435,17 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                                              format:NSPropertyListBinaryFormat_v1_0
                                                             options:0 error:&err];
     BOOL ok = NO;
-    if (out) ok = [out writeToFile:path atomically:YES];
+    if (out && [[NSDictionary dictionaryWithContentsOfFile:path] isEqual:cur]) {
+        ok = [out writeToFile:path options:NSDataWritingAtomic error:&err];
+        if (ok) {
+            NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:path];
+            ok = [disk[@"iconLists"] isEqual:pages];
+            diag[@"readbackVerified"] = @(ok);
+            if (!ok) diag[@"error"] = @"READBACK_MISMATCH";
+        }
+    } else if (out) {
+        diag[@"error"] = @"LAYOUT_CHANGED";
+    }
     if (ok) {
         // 记下写过的名字,下次同步才能把改名/删除后残留的文件夹从桌面摘掉。
         [ITPrefsManager setWrittenFolderNames:[[ourNames allObjects] sortedArrayUsingSelector:@selector(compare:)]];
