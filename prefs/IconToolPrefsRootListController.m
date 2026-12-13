@@ -220,7 +220,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.4.1"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.5.0"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -253,6 +253,50 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [owner presentViewController:alert animated:YES completion:nil];
     }];
+}
+
+- (void)it_organize:(PSSpecifier *)sender {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"一键整理" message:@"输入分类数量（2–12），先预览再整理。Dock 和小组件不参与分类。" preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f){ f.keyboardType = UIKeyboardTypeNumberPad; f.text = @"6"; f.clearButtonMode = UITextFieldViewModeAlways; }];
+    __weak typeof(self) owner = self;
+    UITextField *field = a.textFields.firstObject;
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"预览" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSInteger count = field.text.integerValue;
+        BOOL valid = count >= 2 && count <= 12 && [field.text isEqual:@(count).stringValue];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!valid) { [owner it_snapshotResult:@"请输入 2 到 12 之间的整数。"] ; return; }
+            [owner it_previewGroups:count];
+        });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)it_previewGroups:(NSUInteger)count {
+    NSMutableDictionary *labels = [NSMutableDictionary dictionary];
+    Class workspace = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = [workspace performSelector:@selector(defaultWorkspace)];
+    for (id app in [ws performSelector:@selector(allInstalledApplications)]) {
+        NSString *bid = [app performSelector:@selector(applicationIdentifier)];
+        NSString *name = [app respondsToSelector:@selector(localizedNameForContext:)] ? [app performSelector:@selector(localizedNameForContext:) withObject:nil] : nil;
+        if (!name.length && [app respondsToSelector:@selector(localizedName)]) name = [app performSelector:@selector(localizedName)];
+        if (bid.length && name.length) labels[bid] = name;
+    }
+    NSDictionary *plan = [ITIconStateManager organizationPlan:count labels:labels];
+    if (!plan) { [self it_snapshotResult:@"桌面读取失败或应用数少于分类数。"] ; return; }
+    NSMutableString *msg = [NSMutableString stringWithFormat:@"共 %@ 个应用\n",plan[@"total"]];
+    for (NSDictionary *row in plan[@"groups"]) [msg appendFormat:@"\n%@ · %lu 个", row[@"name"], (unsigned long)[row[@"apps"] count]];
+    [msg appendString:@"\n\n将按当前桌面重新分组，包括已有文件夹内的应用，并替换插件里的文件夹配置和草稿。Dock 保持不变。整理前自动备份，完成后重启桌面。"];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"整理预览" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) owner = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"备份并整理" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *err = [ITStore() save:[@"整理前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8]]];
+        if (!err) err = [ITIconStateManager commitPlan:plan];
+        if (!err && ![ITIconStateManager restartDesktop]) err = @"已整理，请手动重启桌面。";
+        dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 #pragma mark - 创建 / 打开
@@ -316,7 +360,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
     NSString *shown = cell.textLabel.text;
 
-    if (indexPath.section != 0) {
+    if (indexPath.section != 0 || ![[self specifierAtIndexPath:indexPath] propertyForKey:@"itFolderRow"]) {
         [super tableView:tableView didSelectRowAtIndexPath:indexPath];
         return;
     }

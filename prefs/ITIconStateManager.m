@@ -420,6 +420,10 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 }
 
 + (BOOL)syncFoldersToIconState {
+    return [self syncExpected:nil plan:nil];
+}
+
++ (BOOL)syncExpected:(NSDictionary *)expected plan:(NSArray *)plan {
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
 
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -443,6 +447,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     // 干净原始状态(备份)只用于取模板/条目结构与应急恢复。
     NSDictionary *clean = [NSDictionary dictionaryWithContentsOfFile:bak];
     NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (expected && ![cur isEqual:expected]) return NO;
     NSMutableDictionary *state = [self deepMutable:cur];
     NSMutableArray *pages = [state objectForKey:@"iconLists"];
     if (![pages isKindOfClass:[NSMutableArray class]]) {
@@ -484,7 +489,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     [self collectEntryMap:clean into:entryMap];
 
     // 面板数据:所有被选中的 app。
-    NSArray *folders = [ITPrefsManager folders];
+    NSArray *folders = plan ?: [ITPrefsManager folders];
     NSMutableSet *allSelected = [NSMutableSet set];
     NSMutableSet *ourNames = [NSMutableSet set];
     for (NSDictionary *f in folders) {
@@ -493,7 +498,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         NSString *n = [f objectForKey:@"name"];
         if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
     }
-    NSMutableSet *managed = [NSMutableSet setWithArray:[ITPrefsManager readPrefs][@"managedIDs"] ?: @[]];
+    NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:[ITPrefsManager readPrefs][@"managedIDs"] ?: @[]];
     for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
     NSCountedSet *sources = [self scanState:state selected:allSelected detach:NO];
     if (!sources || sources.count != allSelected.count) {
@@ -501,7 +506,8 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [diag writeToFile:kDiagPath atomically:YES];
         return NO;
     }
-    NSUInteger stripped = [self stripFoldersWithIDs:managed fromPages:pages];
+    // 整理时只移动实际入选的应用，原文件夹中未参与的条目保留。
+    NSUInteger stripped = expected ? 0 : [self stripFoldersWithIDs:managed fromPages:pages];
     NSCountedSet *moved = [self scanState:state selected:allSelected detach:YES];
     if (!moved) return NO;
     NSUInteger removed = 0;
@@ -554,7 +560,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         for (NSArray *list in entry[@"iconLists"]) {
             for (id icon in list) [actual addObject:[self bundleIDOfEntry:icon] ?: @""];
         }
-        if ([identifiers containsObject:fid] || ![actual isEqual:[ITPrefsManager appsInFolderWithID:fid]] ||
+        if ([identifiers containsObject:fid] || ![actual isEqual:(plan ? plan[identifiers.count][@"apps"] : [ITPrefsManager appsInFolderWithID:fid])] ||
             [seenApps intersectsSet:[NSSet setWithArray:actual]]) {
             diag[@"error"] = @"FOLDER_MEMBERSHIP_CONFLICT";
             [diag writeToFile:kDiagPath atomically:YES];
@@ -589,6 +595,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
             return NO;
         }
     }
+    if (expected && ![(state[@"buttonBar"] ?: @[]) isEqual:(expected[@"buttonBar"] ?: @[])]) return NO;
     diag[@"pageSlotsUsed"] = usage;
     [state setObject:pages forKey:@"iconLists"];
     NSUInteger inserted = folderEntries.count;
@@ -615,7 +622,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     } else if (out) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
-    if (ok) {
+    if (ok && !plan) {
         // 记下写过的名字,下次同步才能把改名/删除后残留的文件夹从桌面摘掉。
         [ITPrefsManager setWrittenFolderNames:[[ourNames allObjects] sortedArrayUsingSelector:@selector(compare:)]];
     }
@@ -639,6 +646,107 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     [diag writeToFile:kDiagPath atomically:YES];
 
     return ok;
+}
+
++ (void)collectApps:(NSArray *)list into:(NSMutableOrderedSet *)out {
+    if (![list isKindOfClass:NSArray.class]) return;
+    for (id x in list) {
+        if ([self isFolderEntry:x]) {
+            if ([x[@"iconLists"] isKindOfClass:NSArray.class]) for (NSArray *p in x[@"iconLists"]) [self collectApps:p into:out];
+            continue;
+        }
+        if ([x isKindOfClass:NSDictionary.class] && (x[@"gridSize"] || x[@"widgetIdentifier"] || x[@"elementType"])) continue;
+        NSString *bid = [self bundleIDOfEntry:x];
+        if ([bid containsString:@"."] && ![bid hasPrefix:@"com.apple.webclip"]) [out addObject:bid];
+    }
+}
+
++ (NSDictionary *)organizationPlan:(NSUInteger)count labels:(NSDictionary *)labels {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    if (![state[@"iconLists"] isKindOfClass:NSArray.class] || count < 2 || count > 12) return nil;
+    NSMutableOrderedSet *apps = [NSMutableOrderedSet orderedSet], *dock = [NSMutableOrderedSet orderedSet];
+    [self collectApps:state[@"buttonBar"] into:dock];
+    for (NSArray *page in state[@"iconLists"]) [self collectApps:page into:apps];
+    [apps minusOrderedSet:dock];
+    if (apps.count < count) return nil;
+    NSArray *rules = @[
+        @[@"社交通讯",@"微信|weixin|tencent.xin|telegram|whatsapp|discord|微博|社交|messenger|facetime|mobilephone|mobilesms|contacts|mqq|weibo|邮件|mail|social-networking"],
+        @[@"游戏",@"游戏|game|王者|和平精英|原神|mihoyo|steam|pubg|minecraft"],
+        @[@"影音娱乐",@"视频|音乐|影音|music|video|抖音|快手|哔哩|bili|youtube|netflix|spotify|player|aweme|podcast|爱奇艺|优酷|entertainment"],
+        @[@"摄影创作",@"相机|照片|摄影|剪辑|剪映|美图|相册|photo|camera|capcut|gifmaker|lightroom|图像|醒图"],
+        @[@"购物消费",@"淘宝|天猫|拼多多|京东|闲鱼|购物|商城|taobao|amazon|shopping|jingdong|pinduoduo|得物"],
+        @[@"金融支付",@"银行|金融|钱包|支付|证券|理财|bank|wallet|alipay|finance|passbook|股票|stocks"],
+        @[@"交通出行",@"地图|出行|导航|铁路|打车|旅游|旅行|酒店|maps|travel|navigation|携程|滴滴|地铁|航班"],
+        @[@"办公效率",@"办公|文档|会议|备忘|日历|提醒|效率|钉钉|飞书|office|notes|reminders|calendar|mobilecal|wps|excel|word|productivity|网盘|drive|chatgpt|openai|deepseek"],
+        @[@"阅读学习",@"阅读|学习|教育|新闻|小说|词典|翻译|book|education|news|translate|知乎|课程|英语"],
+        @[@"生活健康",@"健康|天气|运动|健身|生活|外卖|美团|饿了么|health|weather|fitness|lifestyle|food|医疗|快递|家居"],
+        @[@"系统工具",@"越狱|sileo|filza|dopamine|zebra|terminal|工具|设置|文件|时钟|计算器|浏览器|safari|chrome|utilities|calculator|timer|preferences|widget|appstore|助手|vpn|字体|图标"]];
+    NSMutableDictionary *bins = [NSMutableDictionary dictionary];
+    for (NSString *bid in apps) {
+        NSString *text = [[NSString stringWithFormat:@"%@ %@",labels[bid] ?: @"",bid] lowercaseString];
+        NSString *name = @"其他应用";
+        for (NSArray *rule in rules) {
+            if ([text rangeOfString:rule[1] options:NSRegularExpressionSearch].location != NSNotFound) { name = rule[0]; break; }
+        }
+        if (!bins[name]) bins[name] = [NSMutableArray array];
+        [bins[name] addObject:bid];
+    }
+    NSMutableArray *groups = [NSMutableArray array];
+    for (NSString *name in [bins.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [groups addObject:[@{@"name":name,@"apps":bins[name]} mutableCopy]];
+    }
+    // 合并较小类别；数量不足时仅在最大类别内部拆分。
+    while (groups.count > count) {
+        [groups sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            NSUInteger x = [a[@"apps"] count], y = [b[@"apps"] count];
+            return x == y ? [a[@"name"] compare:b[@"name"]] : (x < y ? NSOrderedAscending : NSOrderedDescending);
+        }];
+        NSMutableDictionary *a = groups[0], *b = groups[1];
+        [a[@"apps"] addObjectsFromArray:b[@"apps"]];
+        a[@"name"] = [NSString stringWithFormat:@"%@·%@",a[@"name"],b[@"name"]];
+        [groups removeObjectAtIndex:1];
+    }
+    while (groups.count < count) {
+        NSDictionary *big = groups.firstObject;
+        for (NSDictionary *g in groups) if ([g[@"apps"] count] > [big[@"apps"] count]) big = g;
+        NSMutableArray *members = big[@"apps"];
+        NSRange range = NSMakeRange((members.count+1)/2,members.count/2);
+        NSString *name = [NSString stringWithFormat:@"%@ %lu",big[@"name"],(unsigned long)groups.count+1];
+        [groups addObject:[@{@"name":name,@"apps":[[members subarrayWithRange:range] mutableCopy]} mutableCopy]];
+        [members removeObjectsInRange:range];
+    }
+    NSUInteger serial = 0;
+    for (NSMutableDictionary *g in groups) {
+        serial++;
+        if ([g[@"name"] length] > 12) g[@"name"] = [NSString stringWithFormat:@"综合应用 %lu",(unsigned long)serial];
+        g[@"id"] = NSUUID.UUID.UUIDString;
+    }
+    return @{@"state":state,@"groups":groups,@"total":@(apps.count)};
+}
+
++ (NSString *)commitPlan:(NSDictionary *)plan {
+    NSArray *groups = plan[@"groups"];
+    NSString *path = [self syncPrefsPath];
+    NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (!old && [NSFileManager.defaultManager fileExistsAtPath:path]) return @"插件配置读取失败";
+    if (!groups.count || !plan[@"state"] || ![self syncExpected:plan[@"state"] plan:groups]) return @"桌面变化或布局校验失败，请重新预览。若布局异常，可恢复整理前的备份。";
+    NSMutableDictionary *prefs = [old mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *base = [NSMutableDictionary dictionary];
+    for (NSDictionary *g in groups) base[g[@"id"]] = g;
+    prefs[@"folders"] = groups; prefs[@"desktopBaseline"] = base;
+    prefs[@"managedIDs"] = base.allKeys; prefs[@"writtenNames"] = [groups valueForKey:@"name"];
+    if (![prefs writeToFile:path atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:prefs]) {
+        BOOL rolled = [plan[@"state"] writeToFile:[self iconStatePath] atomically:YES];
+        if (old) rolled = [old writeToFile:path atomically:YES] && rolled;
+        return rolled ? @"配置写入失败，已回滚。" : @"回滚未完成，请恢复整理前的备份。";
+    }
+    return nil;
+}
+
++ (BOOL)restartDesktop {
+    char *args[] = {"killall", "-9", "SpringBoard", NULL};
+    pid_t pid;
+    return posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, args, environ) == 0;
 }
 
 + (NSDictionary *)applyToHomeScreen {

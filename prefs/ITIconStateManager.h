@@ -20,4 +20,7 @@
 
 // mode: 0 自动，1 冲突保留插件，2 冲突保留桌面。返回 nil 表示成功。
 + (NSString *)pullDesktop:(NSInteger)mode;
++ (NSDictionary *)organizationPlan:(NSUInteger)count labels:(NSDictionary *)labels;
++ (NSString *)commitPlan:(NSDictionary *)plan;
++ (BOOL)restartDesktop;
 @end

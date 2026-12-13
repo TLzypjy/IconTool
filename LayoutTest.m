@@ -81,4 +81,20 @@ int main(void) { @autoreleasepool {
     assert(after.count==30 && [after[0][@"name"] isEqual:@"桌面"] && [after[0][@"apps"] count]==1);
     assert([[NSDictionary dictionaryWithContentsOfFile:path] isEqual:live]);
     NSLog(@"PASS desktop pull, move, rename, removal, draft and conflict");
+    NSArray *dock = @[@"com.apple.phone",@{@"listType":@"folder",@"uniqueIdentifier":@"dockfolder",@"iconLists":@[@[@"com.dock.app"]]}];
+    NSDictionary *widget = @{@"gridSize":@"large",@"widgetIdentifier":@"widget"};
+    NSDictionary *native = @{@"listType":@"folder",@"uniqueIdentifier":@"old",@"iconLists":@[pool]};
+    NSDictionary *start = @{@"iconLists":@[@[widget,native,@"com.game.app",@"com.photo.app"]],@"buttonBar":dock,@"listUniqueIdentifiers":@[@"home"]};
+    assert([start writeToFile:path atomically:YES]);
+    for (int n=2;n<=12;n++) {
+        NSDictionary *plan = [LayoutTest organizationPlan:n labels:@{pool[1]:@"微信",pool[2]:@"银行"}];
+        assert([plan[@"groups"] count]==n && [plan[@"total"] intValue]==42);
+        assert(![LayoutTest commitPlan:plan]);
+        NSDictionary *out = [NSDictionary dictionaryWithContentsOfFile:path];
+        assert([out[@"buttonBar"] isEqual:dock] && [out[@"iconLists"][0][0] isEqual:widget]);
+        NSMutableSet *seen = [NSMutableSet set];
+        for (NSArray *page2 in out[@"iconLists"]) for (NSDictionary *x in page2) for (NSArray *sub in x[@"iconLists"]) [seen addObjectsFromArray:sub];
+        assert(seen.count==42 && ![seen containsObject:@"com.dock.app"] && ![seen containsObject:@"com.apple.phone"]);
+    }
+    NSLog(@"PASS auto organize 2-12, Dock folder, widget, native folders and repeated application");
 } return 0; }
