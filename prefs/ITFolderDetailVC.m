@@ -115,6 +115,15 @@
 
 #pragma mark - 枚举应用 + 名称(iOS 16 用 localizedNameForContext:)
 
+// 名字是否有效: widget/扩展没有本地化名,名字会等于 bundleID 或是 "com" 这种首段 → 排除
+- (BOOL)isValidAppName:(NSString *)nm bundleID:(NSString *)bid {
+    if (nm.length < 2) return NO;
+    if ([nm isEqualToString:bid]) return NO;
+    NSString *first = [[bid componentsSeparatedByString:@"."] firstObject];
+    if (nm.length <= 4 && [nm caseInsensitiveCompare:first] == NSOrderedSame) return NO;
+    return YES;
+}
+
 - (void)loadInstalledApps {
     // 1) 建 bid -> 显示名(从所有已安装 App 里取名字)
     NSMutableDictionary *allNames = [NSMutableDictionary dictionary];
@@ -150,7 +159,9 @@
         for (NSString *bid in homeBids) {
             if ([bid hasPrefix:@"com.apple.webclip"]) continue;  // 网页剪辑无真图标
             NSString *nm = [allNames objectForKey:bid];
-            [names setObject:(nm.length ? nm : bid) forKey:bid];
+            // 名字无效(=bundleID 或 "com" 首段)的是 widget/扩展,不是可加入文件夹的 App
+            if (![self isValidAppName:nm bundleID:bid]) continue;
+            [names setObject:nm forKey:bid];
         }
     } else {
         // 回退: 读不到 iconState 时用占位图判据(老逻辑)
