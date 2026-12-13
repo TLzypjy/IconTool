@@ -165,13 +165,36 @@ static char kITSpecFingerprintKey;
     if ([[PSListController class] instancesRespondToSelector:sel]) {
         [super tableView:tableView willDisplayCell:cell forRowAtIndexPath:indexPath];
     }
-    // 同样按显示文字判断行类型,避免 specifier 错位导致文件夹行被染成黑字。
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    BOOL snapshot = [spec propertyForKey:@"itSnapshot"] != nil;
+    BOOL source = spec && spec->action == @selector(it_addSource:);
+    UILabel *label = cell.textLabel;
+    label.font = [UIFont preferredFontForTextStyle:(snapshot || source) ? UIFontTextStyleSubheadline : UIFontTextStyleBody];
+    label.adjustsFontSizeToFitWidth = source;
+    label.minimumScaleFactor = source ? 0.65 : 1.0;
+    if (source || snapshot) {
+        label.textColor = source ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
+        return;
+    }
     NSString *folderName = [self it_folderNameAtRow:indexPath inTableView:tableView];
     if (folderName.length) {
         cell.textLabel.textColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
     } else if (cell.textLabel.text.length) {
         cell.textLabel.textColor = [UIColor labelColor];
     }
+}
+
+- (void)it_addSource:(PSSpecifier *)specifier {
+    NSString *repo = @"https://tlzypjy.github.io/jb-repo/";
+    UIPasteboard.generalPasteboard.string = repo;
+    NSURL *url = [NSURL URLWithString:[@"sileo://source/" stringByAppendingString:repo]];
+    __weak typeof(self) owner = self;
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
+        if (opened) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"源地址已复制" message:@"未能打开 Sileo，请在 Sileo 的来源页面粘贴地址添加。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [owner presentViewController:alert animated:YES completion:nil];
+    }];
 }
 
 #pragma mark - 创建 / 打开
@@ -407,7 +430,7 @@ static char kITSpecFingerprintKey;
 
 - (void)it_confirmSnapshot:(NSDictionary *)row deleting:(BOOL)deleting {
     NSString *message = deleting ? @"只删除这份备份，不影响当前桌面。删除后不可撤销。" : @"将先自动备份当前状态，再恢复桌面和插件设置并重启桌面。";
-    if (!row) message = @"将先自动备份当前状态，再恢复旧版原始桌面并重启桌面。旧备份不含插件设置。";
+    if (!row) message = @"将先自动备份当前状态，再恢复初始布局并重启桌面。初始布局不含插件设置。";
     UIAlertController *a = [UIAlertController alertControllerWithTitle:row[@"name"] ?: @"恢复初始布局" message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) owner = self;
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
