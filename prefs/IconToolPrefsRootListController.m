@@ -8,7 +8,24 @@
 
 extern char **environ;
 
+// 左滑 handler block 执行时 self 可能已失效(Preferences 会在 action 存活期间重建 root controller)。
+// 所有 UIContextualAction / UIAlertAction 的 handler 一律不捕获 self:
+// 数据改动走 ITPrefsManager 类方法,UI 刷新与弹窗通过通知交回活的 controller。
+static NSString *const kITFoldersDidChange = @"com.ishii.icontool.foldersDidChange";
+static NSString *const kITRequestRename   = @"com.ishii.icontool.requestRename";
+
 @implementation IconToolPrefsRootListController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(it_refreshFolderRows) name:kITFoldersDidChange object:nil];
+    [nc addObserver:self selector:@selector(it_requestRename:) name:kITRequestRename object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
 
 - (NSArray *)specifiers {
     if (!_specifiers) {
@@ -25,7 +42,6 @@ extern char **environ;
     NSArray *folders = [ITPrefsManager folders];
     if (folders.count == 0) return;
 
-    // 定位"创建文件夹"行,文件夹行插到它上面(即列表最前)
     NSUInteger anchor = NSNotFound;
     for (NSUInteger i = 0; i < specs.count; i++) {
         PSSpecifier *s = specs[i];
@@ -39,7 +55,6 @@ extern char **environ;
     for (NSUInteger idx = 0; idx < folders.count; idx++) {
         NSDictionary *folder = folders[idx];
         NSString *name = [folder objectForKey:@"name"] ?: @"未命名";
-        // PSButtonCell = 设置里蓝色字样式; 用系统标准 action 分发才能响应点击
         PSSpecifier *spec = [PSSpecifier preferenceSpecifierNamed:name
                                                            target:self
                                                               set:NULL
@@ -54,16 +69,14 @@ extern char **environ;
     }
 }
 
-// 注意: 不要重写系统私有方法 -reload。
-// PSListController 的 -reloadSpecifiers 内部会调用 [self reload];
-// 若此处重写并回调 reloadSpecifiers, 会形成无限递归 -> 栈溢出闪退。
-// 自建方法名 + 直接刷 tableView, 完全绕开系统刷新链。
+// 注意: 不要重写系统私有方法 -reload,否则与 reloadSpecifiers 形成递归。
+// 刷新只在 controller 自身上下文调用(通知响应 / createFolder),不在 handler block 里直接调。
 - (void)it_refreshFolderRows {
     _specifiers = nil;
     [self.tableView reloadData];
 }
 
-#pragma mark - 创建文件夹
+#pragma mark - 创建 / 打开
 
 - (void)createFolder:(PSSpecifier *)specifier {
     NSArray *folders = [ITPrefsManager folders];
@@ -81,7 +94,6 @@ extern char **environ;
 
 #pragma mark - 文件夹行左滑: 删除 / 重命名
 
-// 只有动态插入的文件夹行带 folderIndex 属性,其它行不参与左滑
 - (BOOL)isFolderSpecifierAtIndexPath:(NSIndexPath *)indexPath {
     PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
     return (spec && [spec propertyForKey:@"folderIndex"] != nil);
@@ -96,13 +108,15 @@ extern char **environ;
     if (!spec || [spec propertyForKey:@"folderIndex"] == nil) return nil;
     NSUInteger index = [[spec propertyForKey:@"folderIndex"] unsignedIntegerValue];
 
-    // strong 捕获 self: Preferences 在弹窗 dismiss 期间可能重建 root controller,
-    // 用 __weak 会拿到僵尸对象,给它发消息直接 unrecognized selector 闪退。
+    // 只捕获标量 index(值拷贝),绝不捕获 self。
     UIContextualAction *renameAction =
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
                                                 title:@"重命名"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  [self renameFolderAtIndex:index];
+                                                  NSNumber *box = [NSNumber numberWithUnsignedInteger:index];
+                                                  dispatch_async(dispatch_get_main_queue(), ^{
+                                                      [[NSNotificationCenter defaultCenter] postNotificationName:kITRequestRename object:box];
+                                                  });
                                                   completion(YES);
                                               }];
     renameAction.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
@@ -111,21 +125,21 @@ extern char **environ;
         [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
                                                 title:@"删除"
                                               handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
-                                                  [self deleteFolderAtIndex:index];
+                                                  [ITPrefsManager removeFolderAtIndex:index];
+                                                  dispatch_async(dispatch_get_main_queue(), ^{
+                                                      [[NSNotificationCenter defaultCenter] postNotificationName:kITFoldersDidChange object:nil];
+                                                  });
                                                   completion(YES);
                                               }];
 
     UISwipeActionsConfiguration *config = [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, renameAction]];
-    config.performsFirstActionWithFullSwipe = NO;  // 禁止全滑误删,必须点按钮
+    config.performsFirstActionWithFullSwipe = NO;
     return config;
 }
 
-- (void)deleteFolderAtIndex:(NSUInteger)index {
-    [ITPrefsManager removeFolderAtIndex:index];
-    [self it_refreshFolderRows];
-}
-
-- (void)renameFolderAtIndex:(NSUInteger)index {
+// 重命名请求由通知转回 controller 自身执行,保证 self 是活的 controller。
+- (void)it_requestRename:(NSNotification *)note {
+    NSUInteger index = [[note object] unsignedIntegerValue];
     NSArray *folders = [ITPrefsManager folders];
     if (index >= folders.count) return;
     NSString *old = [folders[index] objectForKey:@"name"] ?: @"";
@@ -137,11 +151,12 @@ extern char **environ;
         tf.text = old;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    // 确认 handler 只捕获 alert 和标量 index,不捕获 self;刷新走通知。
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         NSString *newName = alert.textFields.firstObject.text;
         if (newName.length) {
             [ITPrefsManager renameFolderAtIndex:index to:newName];
-            [self it_refreshFolderRows];
+            [[NSNotificationCenter defaultCenter] postNotificationName:kITFoldersDidChange object:nil];
         }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
