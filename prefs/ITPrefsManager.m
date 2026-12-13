@@ -63,10 +63,12 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
 
 + (void)setFolders:(NSArray *)folders {
     NSMutableDictionary *prefs = [self readPrefs];
+    // 记住尚未应用的删除操作；只在用户点应用时一次性写桌面。
+    NSMutableSet *managed = [NSMutableSet setWithArray:prefs[@"managedIDs"] ?: @[]];
+    for (NSDictionary *folder in prefs[@"folders"]) [managed addObject:folder[@"id"]];
+    prefs[@"managedIDs"] = managed.allObjects;
     [prefs setObject:folders forKey:@"folders"];
     [self writePrefs:prefs];
-    // 数据已落盘,立即同步到 SpringBoard 桌面布局(只写文件;respring 由界面控制)。
-    [ITIconStateManager syncFoldersToIconState];
 }
 
 + (void)addFolderNamed:(NSString *)name {

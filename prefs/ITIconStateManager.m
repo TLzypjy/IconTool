@@ -85,28 +85,54 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     }
 }
 
-// 只从顶层页面移除 bid(不动原生文件夹内部结构)。
-+ (NSUInteger)removeTopLevelBids:(NSSet *)bids fromPages:(NSMutableArray *)pages {
-    NSUInteger removed = 0;
-    for (NSMutableArray *page in pages) {
-        if (![page isKindOfClass:[NSMutableArray class]]) continue;
-        NSMutableIndexSet *idx = [NSMutableIndexSet indexSet];
-        for (NSUInteger i = 0; i < page.count; i++) {
-            NSString *b = [self bundleIDOfEntry:page[i]];
-            if (b && [bids containsObject:b]) {
-                [idx addIndex:i];
-                removed++;
+// 只遍历真实图标容器。先检查原位置，后对候选布局逐项计数。
++ (BOOL)visitList:(NSMutableArray *)list selected:(NSSet *)selected detach:(BOOL)detach counts:(NSCountedSet *)counts {
+    if (![list isKindOfClass:NSMutableArray.class]) return NO;
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; --i) {
+        id icon = list[i];
+        if ([self isFolderEntry:icon]) {
+            NSMutableArray *inner = icon[@"iconLists"];
+            NSMutableArray *ids = icon[@"listUniqueIdentifiers"];
+            if (![inner isKindOfClass:NSMutableArray.class] || icon[@"iconList"] ||
+                (ids && (![ids isKindOfClass:NSMutableArray.class] || ids.count != inner.count))) return NO;
+            BOOL changed = NO;
+            for (NSInteger j = (NSInteger)inner.count - 1; j >= 0; --j) {
+                NSMutableArray *sub = inner[j];
+                if (![sub isKindOfClass:NSMutableArray.class]) return NO;
+                NSUInteger before = sub.count;
+                if (![self visitList:sub selected:selected detach:detach counts:counts]) return NO;
+                if (before && !sub.count) {
+                    [inner removeObjectAtIndex:j];
+                    [ids removeObjectAtIndex:j];
+                    changed = YES;
+                }
             }
+            if (changed && !inner.count) [list removeObjectAtIndex:i];
+            continue;
         }
-        [page removeObjectsAtIndexes:idx];
+        if ([icon isKindOfClass:NSDictionary.class] && (icon[@"gridSize"] || icon[@"widgetIdentifier"])) continue;
+        NSString *bid = [self bundleIDOfEntry:icon];
+        if (bid && [selected containsObject:bid]) {
+            [counts addObject:bid];
+            if (detach) [list removeObjectAtIndex:i];
+        }
     }
-    return removed;
+    return YES;
 }
 
-// 去掉页面上残留的"本插件以前写过的文件夹"(按名字匹配),
++ (NSCountedSet *)scanState:(NSDictionary *)state selected:(NSSet *)selected detach:(BOOL)detach {
+    NSCountedSet *counts = [[NSCountedSet alloc] initWithCapacity:selected.count];
+    for (NSMutableArray *page in state[@"iconLists"]) {
+        if (![self visitList:page selected:selected detach:detach counts:counts]) return nil;
+    }
+    if (state[@"buttonBar"] && ![self visitList:state[@"buttonBar"] selected:selected detach:detach counts:counts]) return nil;
+    return counts;
+}
+
+// 只按持久 ID 识别插件文件夹，不拆同名原生文件夹。
 // 避免从含旧文件夹的备份重建时出现重名重复文件夹。
 // 被拆掉的文件夹里的 app 会摊回该页顶层,不会丢图标。
-+ (NSUInteger)stripFoldersNamed:(NSSet *)names fromPages:(NSMutableArray *)pages {
++ (NSUInteger)stripFoldersWithIDs:(NSSet *)names fromPages:(NSMutableArray *)pages {
     if (names.count == 0) return 0;
     NSUInteger stripped = 0;
     for (NSMutableArray *page in pages) {
@@ -116,8 +142,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         for (NSUInteger i = 0; i < page.count; i++) {
             id entry = page[i];
             if (![self isFolderEntry:entry]) continue;
-            NSString *dn = [entry objectForKey:@"displayName"];
-            if (![dn isKindOfClass:[NSString class]]) dn = [entry objectForKey:@"name"];
+            NSString *dn = entry[@"uniqueIdentifier"];
             if (![dn isKindOfClass:[NSString class]] || ![names containsObject:dn]) continue;
 
             id inner = [entry objectForKey:@"iconList"];
@@ -242,7 +267,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSMutableArray *lists = [NSMutableArray array];
     NSMutableArray *listIDs = [NSMutableArray array];
     for (NSUInteger i = 0; i < entries.count; i += 9) {
-        [lists addObject:[entries subarrayWithRange:NSMakeRange(i, MIN(9u, entries.count - i))]];
+        [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(9u, entries.count - i))] mutableCopy]];
         [listIDs addObject:NSUUID.UUID.UUIDString];
     }
     folder[@"iconLists"] = lists;
@@ -362,6 +387,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     // 干净状态里的 bid -> 条目映射(供组装文件夹复用真机原始结构)。
     NSMutableDictionary *entryMap = [NSMutableDictionary dictionary];
     [self collectEntryMap:cur[@"iconLists"] into:entryMap];
+    [self collectEntryMap:cur[@"buttonBar"] into:entryMap];
     [self collectEntryMap:clean into:entryMap];
 
     // 面板数据:所有被选中的 app。
@@ -374,12 +400,31 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         NSString *n = [f objectForKey:@"name"];
         if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
     }
-    // 上次写过的名字也要摘掉:改名/删文件夹后,桌面上会残留旧名字的文件夹。
-    [ourNames addObjectsFromArray:[ITPrefsManager writtenFolderNames]];
-
-    // 先清掉页面上残留的旧插件文件夹(防重复),再把被收走的 app 从顶层移走。
-    NSUInteger stripped = [self stripFoldersNamed:ourNames fromPages:pages];
-    NSUInteger removed = [self removeTopLevelBids:allSelected fromPages:pages];
+    NSMutableSet *managed = [NSMutableSet setWithArray:[ITPrefsManager readPrefs][@"managedIDs"] ?: @[]];
+    for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
+    NSCountedSet *sources = [self scanState:state selected:allSelected detach:NO];
+    if (!sources || sources.count != allSelected.count) {
+        diag[@"error"] = sources ? @"APP_NOT_ON_DESKTOP" : @"UNKNOWN_CONTAINER";
+        [diag writeToFile:kDiagPath atomically:YES];
+        return NO;
+    }
+    NSUInteger stripped = [self stripFoldersWithIDs:managed fromPages:pages];
+    NSCountedSet *moved = [self scanState:state selected:allSelected detach:YES];
+    if (!moved) return NO;
+    NSUInteger removed = 0;
+    for (NSString *bid in moved) removed += [moved countForObject:bid];
+    // 文件夹移除后释放的应用如果挤满原页，按空位规则安置。
+    NSMutableArray *overflow = [NSMutableArray array];
+    for (NSMutableArray *page in pages) {
+        while ([self occupiedSlots:page] != NSNotFound && [self occupiedSlots:page] > pageCapacity) {
+            id last = page.lastObject;
+            if (!last || ![self bundleIDOfEntry:last] || [self isFolderEntry:last]) return NO;
+            [overflow insertObject:last atIndex:0];
+            [page removeLastObject];
+        }
+    }
+    NSUInteger originalPageCount = pages.count;
+    [self appendFolders:overflow toPages:pages capacity:pageCapacity landing:nil];
 
     // 组装文件夹条目。落位规则:塞进"第一个还有空位的页"的末尾 ——
     // 第一页有位置就在第一页,没位置才去第二页,以此类推;全满才新建页。
@@ -425,13 +470,22 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [identifiers addObject:fid];
         [seenApps addObjectsFromArray:actual];
     }
-    NSUInteger pageCountBefore = pages.count;
+    NSUInteger pageCountBefore = originalPageCount;
     NSMutableArray *landing = [NSMutableArray array];
     [self appendFolders:folderEntries toPages:pages capacity:pageCapacity landing:landing];
     NSMutableArray *pageIDs = state[@"listUniqueIdentifiers"];
     if (pages.count > pageCountBefore && [pageIDs isKindOfClass:NSMutableArray.class] && pageIDs.count == pageCountBefore) {
         while (pageIDs.count < pages.count) [pageIDs addObject:NSUUID.UUID.UUIDString];
     }
+    NSCountedSet *final = [self scanState:state selected:allSelected detach:NO];
+    BOOL valid = final && (!pageIDs || ([pageIDs isKindOfClass:NSArray.class] && pageIDs.count == pages.count && [NSSet setWithArray:pageIDs].count == pages.count));
+    for (NSString *bid in allSelected) if ([final countForObject:bid] != 1) valid = NO;
+    if (!valid) {
+        diag[@"error"] = @"DUPLICATE_ICON_OR_INVALID_PAGE";
+        [diag writeToFile:kDiagPath atomically:YES];
+        return NO;
+    }
+    diag[@"uniqueAppsVerified"] = @(final.count);
     NSMutableArray *usage = [NSMutableArray array];
     for (NSArray *page in pages) {
         NSUInteger slots = [self occupiedSlots:page];
@@ -461,7 +515,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         ok = [out writeToFile:path options:NSDataWritingAtomic error:&err];
         if (ok) {
             NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:path];
-            ok = [disk[@"iconLists"] isEqual:pages];
+            ok = [disk isEqual:state];
             diag[@"readbackVerified"] = @(ok);
             if (!ok) diag[@"error"] = @"READBACK_MISMATCH";
         }

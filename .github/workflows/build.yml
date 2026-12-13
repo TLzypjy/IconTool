@@ -11,6 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test native folder moves and page growth
+        run: |
+          clang -fobjc-arc -framework Foundation LayoutTest.m prefs/ITIconStateManager.m prefs/ITPrefsManager.m -o "$RUNNER_TEMP/layout-test"
+          "$RUNNER_TEMP/layout-test"
+
       - name: Prepare Theos
         uses: Randomblock1/theos-action@v1
 
