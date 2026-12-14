@@ -62,9 +62,14 @@
     if (!layout || !prefs) return nil;
     return @{@"id":NSUUID.UUID.UUIDString,@"date":NSDate.date,@"name":name,@"layout":layout,@"prefs":prefs,@"version":@1};
 }
+- (NSTimeInterval)automaticDelayAt:(NSDate *)now {
+    NSDate *last = [self read:@"automatic"][@"date"];
+    if (!last) return 0;
+    NSTimeInterval elapsed = [now timeIntervalSinceDate:last];
+    return MAX(0, 72*3600 - elapsed);
+}
 - (NSString *)updateAutomaticAt:(NSDate *)now {
-    NSDictionary *last = [self read:@"automatic"];
-    if (last && [now timeIntervalSinceDate:last[@"date"]] < 72*3600) return nil;
+    if ([self automaticDelayAt:now] > 0) return nil;
     NSMutableDictionary *item = [[self capture:@"自动备份（每三天）"] mutableCopy];
     if (![self valid:item]) return @"当前布局不完整，跳过自动备份。";
     if (![item[@"layout"] isEqual:[NSData dataWithContentsOfFile:_layout]] ||

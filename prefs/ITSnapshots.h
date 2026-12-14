@@ -2,6 +2,7 @@
 @interface ITSnapshots : NSObject
 - (instancetype)initWithLayout:(NSString *)layout preferences:(NSString *)prefs directory:(NSString *)directory;
 - (NSArray *)items;
+- (NSTimeInterval)automaticDelayAt:(NSDate *)now;
 - (NSString *)updateAutomaticAt:(NSDate *)now;
 - (NSString *)save:(NSString *)name;
 - (NSString *)rename:(NSString *)key name:(NSString *)name;

@@ -319,15 +319,23 @@ static void ITStartBackupTimer(void) {
     dispatch_queue_t queue = dispatch_queue_create("com.ishii.icontool.backup", DISPATCH_QUEUE_SERIAL);
     ITBackupTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     if (!ITBackupTimer) return;
-    dispatch_source_set_timer(ITBackupTimer, dispatch_walltime(NULL, 60LL*NSEC_PER_SEC), 900ULL*NSEC_PER_SEC, 10ULL*NSEC_PER_SEC);
-    dispatch_source_set_event_handler(ITBackupTimer, ^{
-        @autoreleasepool {
-            ITSnapshots *store = [[ITSnapshots alloc] initWithLayout:@"/var/mobile/Library/SpringBoard/IconState.plist" preferences:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist" directory:@"/var/mobile/Library/IconTool/Backups"];
-            NSString *error = [store updateAutomaticAt:NSDate.date];
-            if (error) NSLog(@"[IconTool] %@",error);
-        }
+    dispatch_async(queue, ^{
+        ITSnapshots *store = [[ITSnapshots alloc] initWithLayout:@"/var/mobile/Library/SpringBoard/IconState.plist" preferences:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist" directory:@"/var/mobile/Library/IconTool/Backups"];
+        void (^schedule)(NSTimeInterval) = ^(NSTimeInterval delay) {
+            int64_t ns = (int64_t)(MIN(72*3600, ceil(delay)) * NSEC_PER_SEC);
+            dispatch_source_set_timer(ITBackupTimer, dispatch_walltime(NULL, ns), DISPATCH_TIME_FOREVER, 10ULL*NSEC_PER_SEC);
+        };
+        dispatch_source_set_event_handler(ITBackupTimer, ^{
+            @autoreleasepool {
+                NSString *error = [store updateAutomaticAt:NSDate.date];
+                if (error) NSLog(@"[IconTool] %@",error);
+                NSTimeInterval remaining = error ? 0 : [store automaticDelayAt:NSDate.date];
+                schedule(remaining > 0 ? remaining : 72*3600);
+            }
+        });
+        schedule(MAX(60, [store automaticDelayAt:NSDate.date]));
+        dispatch_resume(ITBackupTimer);
     });
-    dispatch_resume(ITBackupTimer);
 }
 %ctor {
     @autoreleasepool {

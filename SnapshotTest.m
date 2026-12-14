@@ -23,6 +23,10 @@ int main(void) { @autoreleasepool {
     NSDate *start = NSDate.date;
     NSString *autoPath = [dir stringByAppendingPathComponent:@"backups/automatic.plist"];
     assert(![s updateAutomaticAt:start] && s.items.count==2);
+    assert([s automaticDelayAt:start] == 259200);
+    ITSnapshots *reloaded = [[ITSnapshots alloc] initWithLayout:layout preferences:prefs directory:[dir stringByAppendingPathComponent:@"backups"]];
+    assert([reloaded automaticDelayAt:[start dateByAddingTimeInterval:86400]] == 172800);
+    assert([reloaded automaticDelayAt:[start dateByAddingTimeInterval:259201]] == 0);
     NSData *first = [NSData dataWithContentsOfFile:autoPath];
     assert(first && ![s save:@"自动备份（每三天）"]);
     assert([a writeToFile:layout atomically:YES]);
