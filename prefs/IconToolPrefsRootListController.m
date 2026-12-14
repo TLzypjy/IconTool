@@ -7,6 +7,15 @@
 #import <Preferences/PSSpecifier.h>
 #import "../ITGrid.h"
 
+@interface ITGridTitleCell : PSTableCell @end
+@implementation ITGridTitleCell
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.textLabel.frame = CGRectInset(self.contentView.bounds, 12, 0);
+    self.textLabel.textAlignment = NSTextAlignmentCenter;
+}
+@end
+
 @interface ITGridSliderCell : PSTableCell
 @property(nonatomic,strong) UISlider *gridSlider;
 @property(nonatomic,strong) UILabel *gridValue;
@@ -17,12 +26,12 @@
     if ((self = [super initWithStyle:style reuseIdentifier:reuse specifier:spec])) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
         _gridSlider = [UISlider new];
-        // 透明边距保留滑块的操作空间，白色圆点直径为 18 pt。
+        // 透明边距保留滑块的操作空间，白色圆点直径为 13 pt。
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30,30)];
         UIImage *thumb = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextSetShadowWithColor(ctx.CGContext, CGSizeMake(0,1), 3, [UIColor colorWithWhite:0 alpha:0.28].CGColor);
             [UIColor.whiteColor setFill];
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(6,6,18,18)] fill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(8.5,8.5,13,13)] fill];
         }];
         [_gridSlider setThumbImage:thumb forState:UIControlStateNormal];
         [_gridSlider setThumbImage:thumb forState:UIControlStateHighlighted];
@@ -73,11 +82,11 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width, h = self.contentView.bounds.size.height;
-    CGFloat left = 56;
+    CGFloat left = 48;
     self.textLabel.font = [UIFont systemFontOfSize:14];
     self.textLabel.adjustsFontSizeToFitWidth = YES;
     self.textLabel.frame = CGRectMake(14,0,MAX(0,left-19),h);
-    _gridSlider.frame = CGRectMake(left,0,MAX(0,w-left-65),h);
+    _gridSlider.frame = CGRectMake(left,0,MAX(0,w-left-58),h);
     _gridValue.frame = CGRectMake(w-59,0,46,h);
 }
 @end
@@ -298,7 +307,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.6.9"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.6.10"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;

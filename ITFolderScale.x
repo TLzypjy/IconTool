@@ -133,9 +133,10 @@ static UIImage *ITPreview(UIImage *source) {
             CGImageRef part = CGImageCreateWithImageInRect(bitmap, CGRectMake(l,t,r-l,b-t));
             if (!part) { valid = NO; return; }
             // 源图仍按完整网格切分，只将目标格心向内收，避免二次缩小小图标。
-            CGFloat cw = w * 0.84 / (s * grid.x), ch = h * 0.84 / (s * grid.y);
-            CGRect cell = CGRectMake(w * 0.08 / s + x*cw, h * 0.08 / s + y*ch, cw, ch);
-            CGFloat factor = MIN(ITScale / 0.84, 1.0);
+            const CGFloat inset = 0.10, span = 1 - 2 * inset;
+            CGFloat cw = w * span / (s * grid.x), ch = h * span / (s * grid.y);
+            CGRect cell = CGRectMake(w * inset / s + x*cw, h * inset / s + y*ch, cw, ch);
+            CGFloat factor = MIN(ITScale / span, 1.0);
             CGRect dest = CGRectInset(cell,cw*(1-factor)/2,ch*(1-factor)/2);
             CGContextSaveGState(ctx.CGContext);
             CGContextClipToRect(ctx.CGContext, cell);

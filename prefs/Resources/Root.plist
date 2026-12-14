@@ -37,6 +37,7 @@
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
+			<key>cellClass</key><string>ITGridTitleCell</string>
 			<key>label</key><string>文件夹图标</string>
 		</dict>
 		<dict>
