@@ -17,6 +17,15 @@
     if ((self = [super initWithStyle:style reuseIdentifier:reuse specifier:spec])) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
         _gridSlider = [UISlider new];
+        // 透明边距保留滑块的操作空间，白色圆点直径为 18 pt。
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30,30)];
+        UIImage *thumb = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextSetShadowWithColor(ctx.CGContext, CGSizeMake(0,1), 3, [UIColor colorWithWhite:0 alpha:0.28].CGColor);
+            [UIColor.whiteColor setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(6,6,18,18)] fill];
+        }];
+        [_gridSlider setThumbImage:thumb forState:UIControlStateNormal];
+        [_gridSlider setThumbImage:thumb forState:UIControlStateHighlighted];
         _gridValue = [UILabel new];
         _gridValue.textAlignment = NSTextAlignmentRight;
         _gridValue.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
@@ -289,7 +298,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.6.8"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.6.9"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
