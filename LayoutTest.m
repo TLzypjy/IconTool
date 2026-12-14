@@ -166,4 +166,20 @@ int main(void) { @autoreleasepool {
         assert([joined isEqual:pool]);
     }
     NSLog(@"PASS 64 grid combinations and scale endpoints");
+    NSDictionary *secondFolder = @{@"listType":@"folder",@"iconLists":@[@[@"ShortID"],@[@"clip"]]};
+    NSDictionary *beforeScatter = @{@"iconLists":@[@[widget,@"loose",native,secondFolder]],@"buttonBar":dock,@"listUniqueIdentifiers":@[@"first"]};
+    assert([beforeScatter writeToFile:path atomically:YES]);
+    NSDictionary *scatter = [LayoutTest scatterPlan];
+    assert([scatter[@"count"] intValue]==2 && [scatter[@"total"] intValue]==42);
+    assert([[NSDictionary dictionaryWithContentsOfFile:path] isEqual:beforeScatter]);
+    assert(![LayoutTest commitScatter:scatter]);
+    NSDictionary *afterScatter = [NSDictionary dictionaryWithContentsOfFile:path];
+    assert([afterScatter[@"buttonBar"] isEqual:dock] && [afterScatter[@"listUniqueIdentifiers"] count]==3);
+    NSMutableArray *expectedScatter = [NSMutableArray arrayWithObjects:widget,@"loose",nil];
+    [expectedScatter addObjectsFromArray:pool]; [expectedScatter addObjectsFromArray:@[@"ShortID",@"clip"]];
+    NSMutableArray *flatScatter = [NSMutableArray array];
+    for (NSArray *p in afterScatter[@"iconLists"]) [flatScatter addObjectsFromArray:p];
+    assert([flatScatter isEqual:expectedScatter]);
+    assert([LayoutTest commitScatter:scatter] && ![[LayoutTest scatterPlan][@"count"] intValue]);
+    NSLog(@"PASS scatter order, paging, Dock, stale preview and empty desktop");
 } return 0; }

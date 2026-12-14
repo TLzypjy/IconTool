@@ -307,7 +307,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.6.11"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.0"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -379,6 +379,23 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
             [notice addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
             [owner presentViewController:notice animated:YES completion:nil];
         });
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)it_scatter:(PSSpecifier *)sender {
+    NSDictionary *plan = [ITIconStateManager scatterPlan];
+    BOOL ready = [plan[@"count"] unsignedIntegerValue] > 0;
+    NSString *msg = plan ? @"桌面没有可打散的文件夹。" : @"无法识别当前桌面布局，未做修改。";
+    if (ready) msg = [NSString stringWithFormat:@"将解散桌面上的 %@ 个文件夹，把 %@ 个图标按原文件夹分类依次排到桌面，满页自动续页。Dock 不变。\n\n确认后会先备份，再清空插件文件夹配置及草稿并重启桌面。不会卸载应用。", plan[@"count"],plan[@"total"]];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"一键打散" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:(ready ? @"取消" : @"知道了") style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) owner = self;
+    if (ready) [a addAction:[UIAlertAction actionWithTitle:@"确认打散" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        NSString *err = [ITStore() save:[@"打散前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8]]];
+        if (!err) err = [ITIconStateManager commitScatter:plan];
+        if (!err && ![ITIconStateManager restartDesktop]) err = @"已打散，请手动重启桌面。";
+        dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }

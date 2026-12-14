@@ -774,6 +774,64 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return nil;
 }
 
++ (NSDictionary *)scatterPlan {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    NSArray *original = state[@"iconLists"];
+    if (![original isKindOfClass:NSArray.class]) return nil;
+    NSMutableDictionary *next = [state mutableCopy];
+    NSMutableArray *pages = [NSMutableArray array], *icons = [NSMutableArray array];
+    NSUInteger count = 0;
+    for (id page in original) {
+        if (![page isKindOfClass:NSArray.class]) return nil;
+        NSMutableArray *kept = [NSMutableArray array];
+        [pages addObject:kept];
+        for (id entry in page) {
+            if (![self isFolderEntry:entry]) { [kept addObject:entry]; continue; }
+            if ((entry[@"listType"] && ![entry[@"listType"] isEqual:@"folder"]) || (entry[@"iconLists"] && entry[@"iconList"])) return nil;
+            NSArray *lists = entry[@"iconLists"] ?: @[entry[@"iconList"] ?: @NO];
+            if (![lists isKindOfClass:NSArray.class]) return nil;
+            count++;
+            for (id list in lists) {
+                if (![list isKindOfClass:NSArray.class]) return nil;
+                for (id icon in list) {
+                    if ([self isFolderEntry:icon] || ![self bundleIDOfEntry:icon].length) return nil;
+                    [icons addObject:icon];
+                }
+            }
+        }
+    }
+    if (!count) return @{@"count":@0};
+    [self appendFolders:icons toPages:pages capacity:24 landing:nil];
+    next[@"iconLists"] = pages;
+    id ids = state[@"listUniqueIdentifiers"];
+    if (ids) {
+        if (![ids isKindOfClass:NSArray.class] || [ids count]!=original.count || [NSSet setWithArray:ids].count!=original.count) return nil;
+        NSMutableArray *updated = [ids mutableCopy];
+        while (updated.count < pages.count) [updated addObject:NSUUID.UUID.UUIDString];
+        next[@"listUniqueIdentifiers"] = updated;
+    }
+    return @{@"count":@(count), @"total":@(icons.count), @"state":state, @"next":next};
+}
+
++ (NSString *)commitScatter:(NSDictionary *)plan {
+    NSString *path = [self iconStatePath], *prefsPath = [self syncPrefsPath];
+    NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:prefsPath];
+    if (!old && [NSFileManager.defaultManager fileExistsAtPath:prefsPath]) return @"插件设置读取失败，未打散。";
+    NSMutableDictionary *prefs = [old mutableCopy] ?: [NSMutableDictionary dictionary];
+    prefs[@"folders"] = @[]; prefs[@"desktopBaseline"] = @{};
+    prefs[@"managedIDs"] = @[]; prefs[@"writtenNames"] = @[];
+    NSDictionary *next = plan[@"next"];
+    if (!next || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:plan[@"state"]]) return @"桌面已变化，请重新点击一键打散。";
+    if (![next writeToFile:path atomically:YES]) return @"桌面写入失败，未打散。";
+    if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面校验失败，请检查打散前的备份。";
+    if (![prefs writeToFile:prefsPath atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:prefsPath] isEqual:prefs]) {
+        BOOL rolled = [[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next] && [plan[@"state"] writeToFile:path atomically:YES];
+        if (old) rolled = [old writeToFile:prefsPath atomically:YES] && rolled;
+        return rolled ? @"设置写入失败，已回滚桌面。" : @"请恢复打散前的自动备份。";
+    }
+    return nil;
+}
+
 + (BOOL)restartDesktop {
     char *args[] = {"killall", "-9", "SpringBoard", NULL};
     pid_t pid;
