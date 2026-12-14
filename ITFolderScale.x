@@ -102,6 +102,10 @@ static char ITChecked;
 - (id)icon;
 @end
 static CGFloat ITScale;
+static const CGFloat ITPreviewInset = 0.10;
+static _Thread_local BOOL ITInZoomCalculation;
+static _Thread_local BOOL ITReadingMiniFrame;
+static BOOL ITDesktopPreview(UIView *wrapper);
 static char ITSource, ITRendered, ITUpdating;
 
 static BOOL ITInFolder(SBIconView *v) {
@@ -133,7 +137,7 @@ static UIImage *ITPreview(UIImage *source) {
             CGImageRef part = CGImageCreateWithImageInRect(bitmap, CGRectMake(l,t,r-l,b-t));
             if (!part) { valid = NO; return; }
             // 源图仍按完整网格切分，只将目标格心向内收，避免二次缩小小图标。
-            const CGFloat inset = 0.10, span = 1 - 2 * inset;
+            const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
             CGFloat cw = w * span / (s * grid.x), ch = h * span / (s * grid.y);
             CGRect cell = CGRectMake(w * inset / s + x*cw, h * inset / s + y*ch, cw, ch);
             CGFloat factor = MIN(ITScale / span, 1.0);
@@ -192,7 +196,9 @@ static BOOL ITNeedsScale(SBIconView *view) {
         ITScaleContents(view, YES);
         ITMark(@"zoomViewScaled");
     } else ITMark(@"zoomViewOther");
-    %orig;
+    BOOL prior = ITInZoomCalculation;
+    ITInZoomCalculation = YES;
+    @try { %orig; } @finally { ITInZoomCalculation = prior; }
 }
 - (void)_cleanupAnimation {
     NSHashTable *views = objc_getAssociatedObject(self, &ITZoomViews);
@@ -229,11 +235,16 @@ static BOOL ITNeedsScale(SBIconView *view) {
 %end
 
 @interface _SBIconGridWrapperView : UIImageView @end
+static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source);
 static void ITUpdatePreview(UIImageView *wrapper) {
     if (objc_getAssociatedObject(wrapper, &ITUpdating)) return;
     UIImage *current = wrapper.image;
     UIImage *last = objc_getAssociatedObject(wrapper, &ITRendered);
     UIImage *source = last && current == last ? objc_getAssociatedObject(wrapper, &ITSource) : current;
+    BOOL onDesktop = ITDesktopPreview(wrapper);
+    ITApplyPreview(wrapper, onDesktop, current, last, source);
+}
+static BOOL ITDesktopPreview(UIView *wrapper) {
     BOOL onDesktop = NO;
     for (UIView *v = wrapper.superview; v; v = v.superview) {
         if ([v isKindOfClass:NSClassFromString(@"SBIconView")]) {
@@ -244,6 +255,9 @@ static void ITUpdatePreview(UIImageView *wrapper) {
         if ([v isKindOfClass:NSClassFromString(@"SBDockIconListView")] || [v isKindOfClass:NSClassFromString(@"SBFloatingDockView")]) { onDesktop = NO; break; }
         if ([v isKindOfClass:NSClassFromString(@"SBRootIconListView")]) { onDesktop = YES; break; }
     }
+    return onDesktop;
+}
+static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source) {
     if (onDesktop && last && last == current) return;
     if (!onDesktop && !last) return;
     UIImage *next = source;
@@ -258,6 +272,34 @@ static void ITUpdatePreview(UIImageView *wrapper) {
     objc_setAssociatedObject(wrapper, &ITUpdating, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (onDesktop) ITMark(@"previewCellsScaled");
 }
+// 仅改动画查询的中心坐标，不改变缩略图尺寸；嵌套查询只计算一次。
+@interface SBFolderIconImageView : UIView @end
+static CGRect ITLanding(UIView *view, CGRect frame) {
+    CGRect bounds = view.bounds;
+    if (!ITDesktopPreview(view) || CGRectIsEmpty(frame) || !CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) return frame;
+    ITMark(@"previewLandingAdjusted");
+    return CGRectOffset(frame, 2*ITPreviewInset*(CGRectGetMidX(bounds)-CGRectGetMidX(frame)), 2*ITPreviewInset*(CGRectGetMidY(bounds)-CGRectGetMidY(frame)));
+}
+%group ITMiniFrame
+%hook SBFolderIconImageView
+- (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
+    if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
+    ITReadingMiniFrame = YES;
+    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @finally { ITReadingMiniFrame = NO; }
+}
+%end
+%end
+%group ITMiniPath
+%hook SBFolderIconImageView
+- (CGRect)frameForMiniIconAtIndexPath:(id)path {
+    if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
+    ITReadingMiniFrame = YES;
+    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @finally { ITReadingMiniFrame = NO; }
+}
+%end
+%end
 %group ITMiniGrid
 %hook _SBIconGridWrapperView
 - (void)setImage:(UIImage *)image {
@@ -307,6 +349,13 @@ static void ITUpdatePreview(UIImageView *wrapper) {
                 %init(ITLocationScale);
             }
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
+                Class cover = NSClassFromString(@"SBFolderIconImageView");
+                if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndex:)]) {
+                    %init(ITMiniFrame);
+                }
+                if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
+                    %init(ITMiniPath);
+                }
                 %init(ITMiniGrid);
                 ITMark(@"miniGridAvailable");
             }
