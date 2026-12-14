@@ -32,6 +32,7 @@
     NSDictionary *item = path ? [NSDictionary dictionaryWithContentsOfFile:path] : nil;
     return [item[@"id"] isEqual:key] && [self valid:item] ? item : nil;
 }
+#ifndef IT_TIMER_ONLY
 - (NSArray *)items {
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:_dir error:NULL]) {
@@ -42,6 +43,7 @@
     [result sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:NO]]];
     return result;
 }
+#endif
 - (NSString *)store:(NSDictionary *)item {
     if (![self valid:item]) return @"布局或插件配置不完整，已停止保存。";
     NSString *key = item[@"id"];
@@ -51,11 +53,13 @@
     if (![data writeToFile:path atomically:YES] || ![[NSData dataWithContentsOfFile:path] isEqual:data]) return @"保存或回读失败，请检查空间和权限。";
     return nil;
 }
+#ifndef IT_TIMER_ONLY
 - (NSString *)checkName:(NSString *)name except:(NSString *)key {
     if (!name.length || name.length > 64) return @"请输入 1 到 64 个字符。";
     for (NSDictionary *row in self.items) if (![row[@"id"] isEqual:@"automatic"] && ![row[@"id"] isEqual:key] && [row[@"name"] isEqual:name]) return @"已有同名配置，请换个名称。";
     return nil;
 }
+#endif
 - (NSDictionary *)capture:(NSString *)name {
     NSData *layout = [NSData dataWithContentsOfFile:_layout], *prefs = [NSData dataWithContentsOfFile:_prefs];
     if (!prefs && ![NSFileManager.defaultManager fileExistsAtPath:_prefs]) prefs = [NSPropertyListSerialization dataWithPropertyList:@{@"folders":@[]} format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
@@ -78,6 +82,7 @@
     item[@"date"] = now;
     return [self store:item];
 }
+#ifndef IT_TIMER_ONLY
 - (NSString *)save:(NSString *)name {
     name = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return [self checkName:name except:nil] ?: [self store:[self capture:name]];
@@ -111,4 +116,5 @@
     BOOL b = !wrote || [self write:old[@"layout"] path:_layout];
     return a && b ? @"写入失败，已回滚。" : @"写入失败，回滚未完成，请检查当前布局及设置。";
 }
+#endif
 @end
