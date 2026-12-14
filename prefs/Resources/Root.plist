@@ -33,24 +33,28 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>布局大小</string>
-			<key>footerText</key><string>X 为列数，Y 为行数。拖动自动保存，点右上角「应用」后生效。只缩放封面内的缩略图和展开后的应用图标，文件夹外框大小不变。</string>
+			<key>footerText</key><string>X 为列数，Y 为行数。拖动自动保存，点右上角「应用」后生效。文件夹外框大小不变。</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSStaticTextCell</string>
+			<key>label</key><string>文件夹图标</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
 			<key>cellClass</key><string>ITGridSliderCell</string>
-			<key>label</key><string>文件夹图标 X</string>
+			<key>label</key><string>X</string>
 			<key>gridKey</key><string>folderX</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
 			<key>cellClass</key><string>ITGridSliderCell</string>
-			<key>label</key><string>文件夹图标 Y</string>
+			<key>label</key><string>Y</string>
 			<key>gridKey</key><string>folderY</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
 			<key>cellClass</key><string>ITGridSliderCell</string>
-			<key>label</key><string>文件夹图标大小</string>
+			<key>label</key><string>大小</string>
 			<key>gridKey</key><string>folderIconPercent</string>
 		</dict>
 		<dict>

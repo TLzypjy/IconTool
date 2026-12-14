@@ -37,7 +37,8 @@
     _gridSlider.minimumValue = scale ? 0.5 : 1;
     _gridSlider.maximumValue = scale ? 1.5 : 8;
     _gridSlider.value = scale ? g.percent/100.0 : ([_gridKey isEqual:@"folderX"] ? g.x : g.y);
-    _gridSlider.accessibilityLabel = self.textLabel.text = spec.name;
+    self.textLabel.text = spec.name;
+    _gridSlider.accessibilityLabel = scale ? @"文件夹图标大小" : ([_gridKey isEqual:@"folderX"] ? @"文件夹图标列数" : @"文件夹图标行数");
     [self showGridValue];
 }
 - (void)showGridValue {
@@ -63,7 +64,7 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width, h = self.contentView.bounds.size.height;
-    CGFloat left = MIN(122,w*0.39);
+    CGFloat left = 56;
     self.textLabel.font = [UIFont systemFontOfSize:14];
     self.textLabel.adjustsFontSizeToFitWidth = YES;
     self.textLabel.frame = CGRectMake(14,0,MAX(0,left-19),h);
@@ -288,7 +289,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.6.7"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.6.8"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
