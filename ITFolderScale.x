@@ -187,6 +187,35 @@ static BOOL ITNeedsScale(SBIconView *view) {
 }
 %end
 %end
+// 相邻页可能在展开动画前已挂载，翻页时不再收到图标布局回调。
+static void ITRefreshLoadedIcons(UIView *parent) {
+    for (UIView *child in parent.subviews) {
+        if ([child isKindOfClass:ITIconClass]) {
+            ITScaleContents((SBIconView *)child, YES);
+        } else if (![child isKindOfClass:ITDockList] && ![child isKindOfClass:ITFloatingDock] && ![child isKindOfClass:ITRootList]) {
+            ITRefreshLoadedIcons(child);
+        }
+    }
+}
+@interface SBFloatyFolderView : UIView
+- (UIScrollView *)scrollView;
+@end
+%group ITFolderPaging
+%hook SBFloatyFolderView
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scroll {
+    %orig;
+    if (scroll && scroll == self.scrollView) ITRefreshLoadedIcons(scroll);
+}
+- (void)_currentPageIndexDidChange {
+    %orig;
+    __weak SBFloatyFolderView *folder = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SBFloatyFolderView *visible = folder;
+        if (visible.window) ITRefreshLoadedIcons(visible.scrollView);
+    });
+}
+%end
+%end
 %group ITLocationScale
 %hook SBIconView
 - (void)setLocation:(NSString *)location {
@@ -342,6 +371,11 @@ static void ITStartBackupTimer(void) {
             ITFloatingDock = NSClassFromString(@"SBFloatingDockView");
             ITIconClass = NSClassFromString(@"SBIconView");
             ITFolderClass = NSClassFromString(@"SBFolderIcon");
+            if (ITIconClass && [ITFloatyFolder instancesRespondToSelector:@selector(scrollView)] &&
+                [ITFloatyFolder instancesRespondToSelector:@selector(scrollViewWillBeginDragging:)] &&
+                [ITFloatyFolder instancesRespondToSelector:@selector(_currentPageIndexDidChange)]) {
+                %init(ITFolderPaging);
+            }
             Class animator = NSClassFromString(@"_SBInnerFolderIconZoomAnimator");
             if ([animator instancesRespondToSelector:@selector(_calculateZoomedOffset:scale:forIcon:withView:)] && [animator instancesRespondToSelector:@selector(_cleanupAnimation)]) {
                 %init(ITInnerZoom);
