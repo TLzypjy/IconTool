@@ -823,11 +823,11 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSDictionary *next = plan[@"next"];
     if (!next || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:plan[@"state"]]) return @"桌面已变化，请重新点击一键打散。";
     if (![next writeToFile:path atomically:YES]) return @"桌面写入失败，未打散。";
-    if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面校验失败，请检查打散前的备份。";
+    if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面校验失败，请检查当前布局。";
     if (![prefs writeToFile:prefsPath atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:prefsPath] isEqual:prefs]) {
         BOOL rolled = [[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next] && [plan[@"state"] writeToFile:path atomically:YES];
         if (old) rolled = [old writeToFile:prefsPath atomically:YES] && rolled;
-        return rolled ? @"设置写入失败，已回滚桌面。" : @"请恢复打散前的自动备份。";
+        return rolled ? @"设置写入失败，已回滚桌面。" : @"回滚未完成，请检查桌面和插件设置。";
     }
     return nil;
 }
