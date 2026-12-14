@@ -83,14 +83,12 @@ static BOOL ITDesktopPreview(UIView *wrapper);
 static char ITSource, ITRendered, ITUpdating;
 
 static BOOL ITInFolder(SBIconView *v) {
-    NSString *loc = [v respondsToSelector:@selector(location)] ? [v location] : nil;
-    if ([loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] || [loc isEqual:@"SBIconLocationDock"]) return NO;
-    if (ITFolderLocation(loc)) return YES;
+    // 预加载和复用时 location 可能滞后，以最近的实际容器为准。
     for (UIView *p = v.superview; p; p = p.superview) {
-        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITRootList]) return NO;
         if ([p isKindOfClass:ITFolderList] || [p isKindOfClass:ITFloatyFolder]) return YES;
+        if ([p isKindOfClass:ITRootList] || [p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock]) return NO;
     }
-    return NO;
+    return [v respondsToSelector:@selector(location)] && ITFolderLocation(v.location);
 }
 
 // 保留系统预览图的画布和格心，绝不缩放整个 wrapper。
@@ -193,7 +191,7 @@ static BOOL ITNeedsScale(SBIconView *view) {
 %hook SBIconView
 - (void)setLocation:(NSString *)location {
     %orig;
-    if (location) ITScaleContents(self, ITFolderLocation(location) || objc_getAssociatedObject(self, &ITZoomOwner) != nil);
+    if (location) ITScaleContents(self, ITNeedsScale(self));
 }
 %end
 %end
@@ -202,9 +200,14 @@ static BOOL ITNeedsScale(SBIconView *view) {
     %orig;
     if (self.superview) ITScaleContents(self, ITNeedsScale(self));
 }
-- (void)layoutSubviews {
-    ITScaleContents(self, ITNeedsScale(self));
+- (void)didMoveToWindow {
     %orig;
+    if (self.window) ITScaleContents(self, ITNeedsScale(self));
+}
+- (void)layoutSubviews {
+    %orig;
+    // 等系统完成分页布局，已应用相同比例时 ITScaleContents 直接返回。
+    ITScaleContents(self, ITNeedsScale(self));
 }
 %end
 
