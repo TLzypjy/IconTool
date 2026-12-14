@@ -6,7 +6,8 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = ITFolderScale
 ITFolderScale_FILES = ITFolderScale.x prefs/ITSnapshots.m
-ITFolderScale_CFLAGS = -fobjc-arc
+ITFolderScale_CFLAGS = -fobjc-arc -Oz
+ITFolderScale_LDFLAGS = -Wl,-dead_strip
 ITFolderScale_FRAMEWORKS = UIKit QuartzCore
 include $(THEOS_MAKE_PATH)/tweak.mk
 

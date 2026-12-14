@@ -102,22 +102,11 @@
 
     // 3) 解析所有候选,取 bundleID 最多的(主屏)
     NSSet *best = nil;
-    NSString *bestPath = nil;
-    NSMutableArray *candidateLog = [NSMutableArray array];
     for (NSDictionary *c in candidates) {
         NSMutableSet *s = [NSMutableSet set];
         [self collectBundleIDsFrom:c[@"state"] into:s];
-        [candidateLog addObject:@{ @"path": c[@"path"], @"count": @(s.count) }];
-        if (!best || s.count > best.count) { best = s; bestPath = c[@"path"]; }
+        if (!best || s.count > best.count) best = s;
     }
-
-    // 诊断: 路径 + 每个候选数量 + 最终 bundleID
-    NSMutableDictionary *diag = [NSMutableDictionary dictionary];
-    [diag setObject:(bestPath ?: @"unknown") forKey:@"foundPath"];
-    [diag setObject:@(best.count) forKey:@"bundleCount"];
-    [diag setObject:candidateLog forKey:@"candidates"];
-    [diag setObject:(best.count ? [[best allObjects] sortedArrayUsingSelector:@selector(compare:)] : @[]) forKey:@"bundleIDs"];
-    [diag writeToFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.debug.plist" atomically:YES];
 
     return best.count ? best : nil;
 }

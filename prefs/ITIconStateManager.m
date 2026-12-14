@@ -10,7 +10,7 @@ extern char **environ;
 
 static NSString *const kIconStateName = @"IconState.plist";
 static NSString *const kBackupName   = @"IconState.icontool-backup.plist";
-static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ishii.icontool.iconstate.debug.plist";
+static NSDictionary *ITLastSync;
 
 @implementation ITIconStateManager
 
@@ -233,7 +233,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                    bids:(NSArray *)bids
                               entryMap:(NSDictionary *)entryMap
                                template:(NSDictionary *)template
-                          appEntriesAreDict:(BOOL)appDict {
+                          appEntriesAreDict:(BOOL)appDict settings:(NSDictionary *)settings {
     // 不复用 template 字典本身:真机原生文件夹可能带私有的名字/标识键,
     // 复用会让 SpringBoard 读到旧名字(例如"实用工具")。只借它判断列表键形式。
     // FBSimulatorControl 证明文件夹条目只需 listType/displayName/iconLists 三个键。
@@ -267,7 +267,6 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     folder[@"defaultDisplayName"] = name;
     NSMutableArray *lists = [NSMutableArray array];
     NSMutableArray *listIDs = [NSMutableArray array];
-    NSDictionary *settings = [ITPrefsManager readPrefs];
     ITGrid grid = ITReadGrid(settings);
     NSUInteger capacity = grid.x * grid.y;
     if (!settings[@"folderX"] && !settings[@"folderY"]) capacity = ITNumber(settings[@"folderPageSize"],1,36,9);
@@ -293,34 +292,8 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     return [data writeToFile:dst atomically:YES] && [[NSData dataWithContentsOfFile:dst] isEqual:data];
 }
 
-// 手动备份:只在没有备份时创建,避免用"已含插件文件夹"的布局覆盖干净回滚点。
-+ (NSDictionary *)createBackup {
-    NSMutableDictionary *r = [NSMutableDictionary dictionary];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *src = [self iconStatePath];
-    NSString *bak = [self backupPath];
-    [r setObject:bak forKey:@"path"];
-
-    if (![fm fileExistsAtPath:src]) {
-        [r setObject:@(NO) forKey:@"success"];
-        [r setObject:@"找不到 IconState.plist" forKey:@"error"];
-        return r;
-    }
-    if ([fm fileExistsAtPath:bak]) {
-        [r setObject:@(YES) forKey:@"success"];
-        [r setObject:@"已存在原始布局备份,未覆盖" forKey:@"note"];
-        return r;
-    }
-    NSError *err = nil;
-    BOOL ok = [fm copyItemAtPath:src toPath:bak error:&err];
-    [r setObject:@(ok) forKey:@"success"];
-    if (!ok) [r setObject:(err.localizedDescription ?: @"复制失败") forKey:@"error"];
-    return r;
-}
-
 + (NSDictionary *)lastSyncInfo {
-    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:kDiagPath];
-    return d ?: @{};
+    return ITLastSync ?: @{};
 }
 
 + (NSString *)syncPrefsPath { return [ITPrefsManager prefsPath]; }
@@ -420,6 +393,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 }
 
 + (BOOL)syncExpected:(NSDictionary *)expected plan:(NSArray *)plan {
+    ITLastSync = nil;
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
 
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -429,7 +403,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
     if (![fm fileExistsAtPath:path]) {
         [diag setObject:@"NO_ICONSTATE" forKey:@"error"];
-        [diag writeToFile:kDiagPath atomically:YES];
+        ITLastSync = [diag copy];
         return NO;
     }
     // 仅兼容读取历史初始布局，不在同步时创建备份。
@@ -444,13 +418,13 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSMutableArray *pages = [state objectForKey:@"iconLists"];
     if (![pages isKindOfClass:[NSMutableArray class]]) {
         [diag setObject:@"NO_ICONLISTS" forKey:@"error"];
-        [diag writeToFile:kDiagPath atomically:YES];
+        ITLastSync = [diag copy];
         return NO;
     }
     for (NSUInteger i = 0; i < pages.count; i++) {
         if (![[pages objectAtIndex:i] isKindOfClass:[NSMutableArray class]]) {
             diag[@"error"] = @"UNKNOWN_PAGE_FORMAT";
-            [diag writeToFile:kDiagPath atomically:YES];
+            ITLastSync = [diag copy];
             return NO;
         }
     }
@@ -490,12 +464,13 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         NSString *n = [f objectForKey:@"name"];
         if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
     }
-    NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:[ITPrefsManager readPrefs][@"managedIDs"] ?: @[]];
+    NSDictionary *settings = [ITPrefsManager readPrefs];
+    NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:settings[@"managedIDs"] ?: @[]];
     for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
     NSCountedSet *sources = [self scanState:state selected:allSelected detach:NO];
     if (!sources || sources.count != allSelected.count) {
         diag[@"error"] = sources ? @"APP_NOT_ON_DESKTOP" : @"UNKNOWN_CONTAINER";
-        [diag writeToFile:kDiagPath atomically:YES];
+        ITLastSync = [diag copy];
         return NO;
     }
     // 整理时只移动实际入选的应用，原文件夹中未参与的条目保留。
@@ -530,7 +505,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
                                                 bids:apps
                                            entryMap:entryMap
                                             template:folderTemplate
-                                   appEntriesAreDict:appDict];
+                                   appEntriesAreDict:appDict settings:settings];
         folder[@"uniqueIdentifier"] = f[@"id"];
         [folderEntries addObject:folder];
         // 诊断只记键名和名字,不记整棵 app 树(太大)。
@@ -555,7 +530,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         if ([identifiers containsObject:fid] || ![actual isEqual:(plan ? plan[identifiers.count][@"apps"] : [ITPrefsManager appsInFolderWithID:fid])] ||
             [seenApps intersectsSet:[NSSet setWithArray:actual]]) {
             diag[@"error"] = @"FOLDER_MEMBERSHIP_CONFLICT";
-            [diag writeToFile:kDiagPath atomically:YES];
+            ITLastSync = [diag copy];
             return NO;
         }
         [identifiers addObject:fid];
@@ -573,7 +548,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     for (NSString *bid in allSelected) if ([final countForObject:bid] != 1) valid = NO;
     if (!valid) {
         diag[@"error"] = @"DUPLICATE_ICON_OR_INVALID_PAGE";
-        [diag writeToFile:kDiagPath atomically:YES];
+        ITLastSync = [diag copy];
         return NO;
     }
     diag[@"uniqueAppsVerified"] = @(final.count);
@@ -583,7 +558,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [usage addObject:@(slots == NSNotFound ? -1 : (NSInteger)slots)];
         if (slots != NSNotFound && slots > pageCapacity) {
             diag[@"error"] = @"PAGE_OVERFLOW";
-            [diag writeToFile:kDiagPath atomically:YES];
+            ITLastSync = [diag copy];
             return NO;
         }
     }
@@ -596,7 +571,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         diag[@"desktopFolderCount"] = @(actualCount);
         if (actualCount != plan.count) {
             diag[@"error"] = @"RESIDUAL_DESKTOP_FOLDER";
-            [diag writeToFile:kDiagPath atomically:YES];
+            ITLastSync = [diag copy];
             return NO;
         }
     }
@@ -647,7 +622,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     [diag setObject:(folderTemplate ? @"YES" : @"NO") forKey:@"usedNativeFolderTemplate"];
     [diag setObject:[NSDate date] forKey:@"time"];
     if (!ok && err) [diag setObject:err.localizedDescription forKey:@"writeError"];
-    [diag writeToFile:kDiagPath atomically:YES];
+    ITLastSync = [diag copy];
 
     return ok;
 }
@@ -846,7 +821,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     } else {
         [result setObject:@(NO) forKey:@"respringSent"];
     }
-    [result writeToFile:kDiagPath atomically:YES];
+    ITLastSync = nil;
     return result;
 }
 
