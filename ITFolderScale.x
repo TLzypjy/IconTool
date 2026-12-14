@@ -102,7 +102,7 @@ static char ITChecked;
 - (id)icon;
 @end
 static CGFloat ITScale;
-static char ITBase, ITApplied;
+static char ITSource, ITRendered, ITUpdating;
 
 static BOOL ITInFolder(SBIconView *v) {
     NSString *loc = [v respondsToSelector:@selector(location)] ? [v location] : nil;
@@ -114,25 +114,34 @@ static BOOL ITInFolder(SBIconView *v) {
     return NO;
 }
 
-static void ITResize(UIView *image, BOOL enabled, NSString *key) {
-    NSValue *previous = objc_getAssociatedObject(image, &ITApplied);
-    CGAffineTransform base = image.transform;
-    BOOL ours = previous && CGAffineTransformEqualToTransform(base, previous.CGAffineTransformValue);
-    if (ours) base = [objc_getAssociatedObject(image, &ITBase) CGAffineTransformValue];
-    if (!enabled || ITScale == 1.0) {
-        if (ours) image.transform = base;
-        if (previous) {
-            objc_setAssociatedObject(image, &ITApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(image, &ITBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+// 保留系统预览图的画布和格心，绝不缩放整个 wrapper。
+static UIImage *ITPreview(UIImage *source) {
+    CGImageRef bitmap = source.CGImage;
+    if (!bitmap || source.imageOrientation != UIImageOrientationUp) return source;
+    size_t w = CGImageGetWidth(bitmap), h = CGImageGetHeight(bitmap);
+    if (w < (size_t)grid.x || h < (size_t)grid.y || w > 1024 || h > 1024) return source;
+    CGFloat s = source.scale;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = s; format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:source.size format:format];
+    __block BOOL valid = YES;
+    UIImage *output = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
+        for (NSInteger y = 0; y < grid.y; y++) for (NSInteger x = 0; x < grid.x; x++) {
+            CGFloat l = round((CGFloat)w*x/grid.x), r = round((CGFloat)w*(x+1)/grid.x);
+            CGFloat t = round((CGFloat)h*y/grid.y), b = round((CGFloat)h*(y+1)/grid.y);
+            CGImageRef part = CGImageCreateWithImageInRect(bitmap, CGRectMake(l,t,r-l,b-t));
+            if (!part) { valid = NO; return; }
+            CGRect cell = CGRectMake(l/s,t/s,(r-l)/s,(b-t)/s);
+            CGRect dest = CGRectInset(cell,cell.size.width*(1-ITScale)/2,cell.size.height*(1-ITScale)/2);
+            CGContextSaveGState(ctx.CGContext);
+            CGContextClipToRect(ctx.CGContext, cell);
+            [[UIImage imageWithCGImage:part scale:s orientation:UIImageOrientationUp] drawInRect:dest];
+            CGContextRestoreGState(ctx.CGContext);
+            CGImageRelease(part);
         }
-        return;
-    }
-    if (ours) return;
-    CGAffineTransform scaled = CGAffineTransformScale(base, ITScale, ITScale);
-    objc_setAssociatedObject(image, &ITBase, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(image, &ITApplied, [NSValue valueWithCGAffineTransform:scaled], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [UIView performWithoutAnimation:^{ image.transform = scaled; }];
-    ITMark(key);
+    }];
+    return valid && output ? output : source;
 }
 // 系统用外层 transform 做展开动画，内部图层单独应用用户比例。
 static char ITContentBase, ITContentApplied;
@@ -187,7 +196,9 @@ static BOOL ITNeedsScale(SBIconView *view) {
     for (SBIconView *view in views.allObjects) {
         if (objc_getAssociatedObject(view, &ITZoomOwner) != views) continue;
         objc_setAssociatedObject(view, &ITZoomOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        ITScaleContents(view, ITInFolder(view));
+        // 临时图标可能仍在最后一帧，等待其重新挂载或设置位置时再复原。
+        if (ITInFolder(view)) ITScaleContents(view, YES);
+        else if (view.window && [view respondsToSelector:@selector(location)] && [view.location isKindOfClass:NSString.class] && ([view.location containsString:@"Root"] || [view.location containsString:@"Dock"])) ITScaleContents(view, NO);
     }
     objc_setAssociatedObject(self, &ITZoomViews, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     ITMark(@"zoomFinished");
@@ -214,12 +225,13 @@ static BOOL ITNeedsScale(SBIconView *view) {
 %end
 
 @interface _SBIconGridWrapperView : UIImageView @end
-%group ITMiniGrid
-%hook _SBIconGridWrapperView
-- (void)layoutSubviews {
-    %orig;
+static void ITUpdatePreview(UIImageView *wrapper) {
+    if (objc_getAssociatedObject(wrapper, &ITUpdating)) return;
+    UIImage *current = wrapper.image;
+    UIImage *last = objc_getAssociatedObject(wrapper, &ITRendered);
+    UIImage *source = last && current == last ? objc_getAssociatedObject(wrapper, &ITSource) : current;
     BOOL onDesktop = NO;
-    for (UIView *v = self.superview; v; v = v.superview) {
+    for (UIView *v = wrapper.superview; v; v = v.superview) {
         if ([v isKindOfClass:NSClassFromString(@"SBIconView")]) {
             SBIconView *host = (SBIconView *)v;
             NSString *loc = [host respondsToSelector:@selector(location)] ? host.location : nil;
@@ -228,7 +240,29 @@ static BOOL ITNeedsScale(SBIconView *view) {
         if ([v isKindOfClass:NSClassFromString(@"SBDockIconListView")] || [v isKindOfClass:NSClassFromString(@"SBFloatingDockView")]) { onDesktop = NO; break; }
         if ([v isKindOfClass:NSClassFromString(@"SBRootIconListView")]) { onDesktop = YES; break; }
     }
-    ITResize(self, onDesktop, @"previewGridScaled");
+    if (onDesktop && last && last == current) return;
+    if (!onDesktop && !last) return;
+    UIImage *next = source;
+    if (onDesktop && source) {
+        next = last && source == objc_getAssociatedObject(wrapper, &ITSource) ? last : ITPreview(source);
+    }
+    objc_setAssociatedObject(wrapper, &ITSource, onDesktop ? source : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(wrapper, &ITRendered, onDesktop ? next : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (next == current) return;
+    objc_setAssociatedObject(wrapper, &ITUpdating, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [UIView performWithoutAnimation:^{ wrapper.image = next; }];
+    objc_setAssociatedObject(wrapper, &ITUpdating, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (onDesktop) ITMark(@"previewCellsScaled");
+}
+%group ITMiniGrid
+%hook _SBIconGridWrapperView
+- (void)setImage:(UIImage *)image {
+    %orig;
+    ITUpdatePreview(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    ITUpdatePreview(self);
 }
 %end
 %end
