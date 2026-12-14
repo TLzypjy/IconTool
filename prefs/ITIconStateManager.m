@@ -282,15 +282,6 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
 
 #pragma mark - 主流程
 
-+ (BOOL)ensureBackup {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *src = [self iconStatePath];
-    NSString *bak = [self backupPath];
-    if (![fm fileExistsAtPath:src]) return NO;
-    if ([fm fileExistsAtPath:bak]) return YES;
-    return [fm copyItemAtPath:src toPath:bak error:nil];
-}
-
 + (BOOL)restoreBackup {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *src = [self backupPath];
@@ -441,11 +432,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
         [diag writeToFile:kDiagPath atomically:YES];
         return NO;
     }
-    if (![self ensureBackup]) {
-        [diag setObject:@"BACKUP_FAILED" forKey:@"error"];
-        [diag writeToFile:kDiagPath atomically:YES];
-        return NO;
-    }
+    // 仅兼容读取历史初始布局，不在同步时创建备份。
 
     // 基准:当前桌面布局(用户手动整理过的位置要保留,所以不能每次从备份重建)。
     // 幂等靠"先摘掉上次写的文件夹 → 再把选中的 app 收走 → 重新插入"这三步完成。
@@ -760,7 +747,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     NSString *path = [self syncPrefsPath];
     NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:path];
     if (!old && [NSFileManager.defaultManager fileExistsAtPath:path]) return @"插件配置读取失败";
-    if (!groups.count || !plan[@"state"] || ![self syncExpected:plan[@"state"] plan:groups]) return @"桌面变化或布局校验失败，请重新预览。若布局异常，可恢复整理前的备份。";
+    if (!groups.count || !plan[@"state"] || ![self syncExpected:plan[@"state"] plan:groups]) return @"桌面变化或布局校验失败，请重新预览。";
     NSMutableDictionary *prefs = [old mutableCopy] ?: [NSMutableDictionary dictionary];
     NSMutableDictionary *base = [NSMutableDictionary dictionary];
     for (NSDictionary *g in groups) base[g[@"id"]] = g;
@@ -769,7 +756,7 @@ static NSString *const kDiagPath     = @"/var/mobile/Library/Preferences/com.ish
     if (![prefs writeToFile:path atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:prefs]) {
         BOOL rolled = [plan[@"state"] writeToFile:[self iconStatePath] atomically:YES];
         if (old) rolled = [old writeToFile:path atomically:YES] && rolled;
-        return rolled ? @"配置写入失败，已回滚。" : @"回滚未完成，请恢复整理前的备份。";
+        return rolled ? @"配置写入失败，已回滚。" : @"回滚未完成，请检查当前布局。";
     }
     return nil;
 }

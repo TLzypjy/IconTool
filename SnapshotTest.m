@@ -14,10 +14,10 @@ int main(void) { @autoreleasepool {
     assert(![s rename:key name:@"工作"]);
     assert([b writeToFile:layout atomically:YES] && [@{@"folders":@[]} writeToFile:prefs atomically:YES]);
     assert(![s save:@"B"] && s.items.count==2);
-    assert(![s restore:key] && s.items.count==3);
+    assert(![s restore:key] && s.items.count==2);
     assert([[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:a] && [[NSDictionary dictionaryWithContentsOfFile:prefs] isEqual:p]);
-    for (NSDictionary *item in s.items) if ([item[@"name"] hasPrefix:@"恢复前"]) assert(![s restore:item[@"id"]]);
+    for (NSDictionary *item in s.items) if ([item[@"name"] isEqual:@"B"]) assert(![s restore:item[@"id"]]);
     assert([[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:b]);
-    assert(![s remove:key] && [s restore:key] && s.items.count==3);
+    assert(![s remove:key] && [s restore:key] && s.items.count==1);
     assert([[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:b]);
 } return 0; }

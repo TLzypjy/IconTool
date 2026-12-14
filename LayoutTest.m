@@ -181,5 +181,6 @@ int main(void) { @autoreleasepool {
     for (NSArray *p in afterScatter[@"iconLists"]) [flatScatter addObjectsFromArray:p];
     assert([flatScatter isEqual:expectedScatter]);
     assert([LayoutTest commitScatter:scatter] && ![[LayoutTest scatterPlan][@"count"] intValue]);
-    NSLog(@"PASS scatter order, paging, Dock, stale preview and empty desktop");
+    assert(![NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"IconState.icontool-backup.plist"]]);
+    NSLog(@"PASS scatter order, paging, Dock, stale preview and no automatic backup");
 } return 0; }

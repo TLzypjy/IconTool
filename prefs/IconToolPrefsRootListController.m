@@ -307,7 +307,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.1"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.2"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -430,13 +430,12 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     if (!plan) { [self it_snapshotResult:@"桌面读取失败或应用数少于分类数。"] ; return; }
     NSMutableString *msg = [NSMutableString stringWithFormat:@"共 %@ 个应用\n",plan[@"total"]];
     for (NSDictionary *row in plan[@"groups"]) [msg appendFormat:@"\n%@ · %lu 个", row[@"name"], (unsigned long)[row[@"apps"] count]];
-    [msg appendString:@"\n\n将按当前桌面重新分组，包括已有文件夹内的应用，并替换插件里的文件夹配置和草稿。Dock 保持不变。整理前自动备份，完成后重启桌面。"];
+    [msg appendString:@"\n\n将按当前桌面重新分组，包括已有文件夹内的应用，并替换插件里的文件夹配置和草稿。Dock 保持不变。不会自动备份，完成后重启桌面。"];
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"整理预览" message:msg preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) owner = self;
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"备份并整理" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
-        NSString *err = [ITStore() save:[@"整理前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:8]]];
-        if (!err) err = [ITIconStateManager commitPlan:plan];
+    [a addAction:[UIAlertAction actionWithTitle:@"确认整理" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSString *err = [ITIconStateManager commitPlan:plan];
         if (!err && ![ITIconStateManager restartDesktop]) err = @"已整理，请手动重启桌面。";
         dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
     }]];
@@ -673,8 +672,8 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 }
 
 - (void)it_confirmSnapshot:(NSDictionary *)row deleting:(BOOL)deleting {
-    NSString *message = deleting ? @"只删除这份备份，不影响当前桌面。删除后不可撤销。" : @"将先自动备份当前状态，再恢复桌面和插件设置并重启桌面。";
-    if (!row) message = @"将先自动备份当前状态，再恢复初始布局并重启桌面。初始布局不含插件设置。";
+    NSString *message = deleting ? @"只删除这份备份，不影响当前桌面。删除后不可撤销。" : @"将直接恢复桌面和插件设置并重启桌面。";
+    if (!row) message = @"将直接恢复初始布局并重启桌面。初始布局不含插件设置。";
     UIAlertController *a = [UIAlertController alertControllerWithTitle:row[@"name"] ?: @"恢复初始布局" message:message preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) owner = self;
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -683,8 +682,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         if (deleting) err = [ITStore() remove:row[@"id"]];
         else if (row) err = [ITStore() restore:row[@"id"]];
         else {
-            err = [ITStore() save:[@"恢复前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:6]]];
-            if (!err && ![ITIconStateManager restoreBackup]) err = @"旧备份不存在或写入失败。";
+            if (![ITIconStateManager restoreBackup]) err = @"初始布局不存在或写入失败。";
         }
         if (!deleting && !err) {
             char *argv[] = {"killall", "-9", "SpringBoard", NULL};

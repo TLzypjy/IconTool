@@ -83,14 +83,14 @@
 - (NSString *)restore:(NSString *)key {
     NSDictionary *item = [self read:key];
     if (!item) return @"配置不存在或已损坏，未修改桌面。";
-    NSDictionary *old = [self capture:[@"恢复前自动备份 · " stringByAppendingString:[NSUUID.UUID.UUIDString substringToIndex:6]]];
-    NSString *err = [self store:old];
-    if (err) return err;
+    // 仅在内存中保留本次写入失败时的回滚数据。
+    NSDictionary *old = [self capture:@"回滚"];
+    if (!old) return @"当前布局读取失败，未修改桌面。";
     if (![[NSData dataWithContentsOfFile:_layout] isEqual:old[@"layout"]]) return @"桌面正在变化，请稍后重试。";
     BOOL wrote = [self write:item[@"prefs"] path:_prefs];
     if (wrote && [self write:item[@"layout"] path:_layout]) return nil;
     BOOL a = [self write:old[@"prefs"] path:_prefs];
     BOOL b = !wrote || [self write:old[@"layout"] path:_layout];
-    return a && b ? @"写入失败，已回滚。" : @"写入失败，回滚未完成，请检查恢复前自动备份。";
+    return a && b ? @"写入失败，已回滚。" : @"写入失败，回滚未完成，请检查当前布局及设置。";
 }
 @end
