@@ -307,7 +307,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.2"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.3"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -551,7 +551,10 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section != 0) return [[self specifierAtIndexPath:indexPath] propertyForKey:@"itSnapshot"] != nil;
+    if (indexPath.section != 0) {
+        NSDictionary *row = [[self specifierAtIndexPath:indexPath] propertyForKey:@"itSnapshot"];
+        return row && ![row[@"id"] isEqual:@"automatic"];
+    }
     return ([self it_folderNameAtRow:indexPath inTableView:tableView] != nil);
 }
 

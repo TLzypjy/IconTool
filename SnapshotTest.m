@@ -20,4 +20,21 @@ int main(void) { @autoreleasepool {
     assert([[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:b]);
     assert(![s remove:key] && [s restore:key] && s.items.count==1);
     assert([[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:b]);
+    NSDate *start = NSDate.date;
+    NSString *autoPath = [dir stringByAppendingPathComponent:@"backups/automatic.plist"];
+    assert(![s updateAutomaticAt:start] && s.items.count==2);
+    NSData *first = [NSData dataWithContentsOfFile:autoPath];
+    assert(first && ![s save:@"自动备份（每三天）"]);
+    assert([a writeToFile:layout atomically:YES]);
+    assert(![s updateAutomaticAt:[start dateByAddingTimeInterval:259199]] && [first isEqual:[NSData dataWithContentsOfFile:autoPath]]);
+    assert(![s updateAutomaticAt:[start dateByAddingTimeInterval:259200]] && s.items.count==3);
+    assert(![first isEqual:[NSData dataWithContentsOfFile:autoPath]]);
+    NSData *latest = [NSData dataWithContentsOfFile:autoPath];
+    assert([@{} writeToFile:layout atomically:YES]);
+    assert([s updateAutomaticAt:[start dateByAddingTimeInterval:518400]] && [latest isEqual:[NSData dataWithContentsOfFile:autoPath]]);
+    assert([b writeToFile:layout atomically:YES] && ![s restore:@"automatic"] && [[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:a]);
+    for (NSDictionary *row in s.items) if (![row[@"id"] isEqual:@"automatic"]) {
+        assert(![s restore:row[@"id"]] && [[NSDictionary dictionaryWithContentsOfFile:layout] isEqual:b]);
+    }
+    NSLog(@"PASS automatic single slot, 72h boundary, invalid input and independent manual snapshots");
 } return 0; }

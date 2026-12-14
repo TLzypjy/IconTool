@@ -313,8 +313,25 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
 %end
 %end
 
+#import "prefs/ITSnapshots.h"
+static dispatch_source_t ITBackupTimer;
+static void ITStartBackupTimer(void) {
+    dispatch_queue_t queue = dispatch_queue_create("com.ishii.icontool.backup", DISPATCH_QUEUE_SERIAL);
+    ITBackupTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    if (!ITBackupTimer) return;
+    dispatch_source_set_timer(ITBackupTimer, dispatch_walltime(NULL, 60LL*NSEC_PER_SEC), 900ULL*NSEC_PER_SEC, 10ULL*NSEC_PER_SEC);
+    dispatch_source_set_event_handler(ITBackupTimer, ^{
+        @autoreleasepool {
+            ITSnapshots *store = [[ITSnapshots alloc] initWithLayout:@"/var/mobile/Library/SpringBoard/IconState.plist" preferences:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist" directory:@"/var/mobile/Library/IconTool/Backups"];
+            NSString *error = [store updateAutomaticAt:NSDate.date];
+            if (error) NSLog(@"[IconTool] %@",error);
+        }
+    });
+    dispatch_resume(ITBackupTimer);
+}
 %ctor {
     @autoreleasepool {
+        ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);
         status = [@{@"time":NSDate.date,@"columns":@(grid.x),@"rows":@(grid.y),@"percent":@(grid.percent)} mutableCopy];

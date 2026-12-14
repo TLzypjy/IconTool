@@ -7,6 +7,7 @@
     return self;
 }
 - (NSString *)path:(NSString *)key {
+    if ([key isEqual:@"automatic"]) return [_dir stringByAppendingPathComponent:@"automatic.plist"];
     if (![[[NSUUID alloc] initWithUUIDString:key].UUIDString isEqual:key]) return nil;
     return [_dir stringByAppendingPathComponent:[key stringByAppendingPathExtension:@"plist"]];
 }
@@ -52,7 +53,7 @@
 }
 - (NSString *)checkName:(NSString *)name except:(NSString *)key {
     if (!name.length || name.length > 64) return @"请输入 1 到 64 个字符。";
-    for (NSDictionary *row in self.items) if (![row[@"id"] isEqual:key] && [row[@"name"] isEqual:name]) return @"已有同名配置，请换个名称。";
+    for (NSDictionary *row in self.items) if (![row[@"id"] isEqual:@"automatic"] && ![row[@"id"] isEqual:key] && [row[@"name"] isEqual:name]) return @"已有同名配置，请换个名称。";
     return nil;
 }
 - (NSDictionary *)capture:(NSString *)name {
@@ -61,11 +62,23 @@
     if (!layout || !prefs) return nil;
     return @{@"id":NSUUID.UUID.UUIDString,@"date":NSDate.date,@"name":name,@"layout":layout,@"prefs":prefs,@"version":@1};
 }
+- (NSString *)updateAutomaticAt:(NSDate *)now {
+    NSDictionary *last = [self read:@"automatic"];
+    if (last && [now timeIntervalSinceDate:last[@"date"]] < 72*3600) return nil;
+    NSMutableDictionary *item = [[self capture:@"自动备份（每三天）"] mutableCopy];
+    if (![self valid:item]) return @"当前布局不完整，跳过自动备份。";
+    if (![item[@"layout"] isEqual:[NSData dataWithContentsOfFile:_layout]] ||
+        ([NSFileManager.defaultManager fileExistsAtPath:_prefs] && ![item[@"prefs"] isEqual:[NSData dataWithContentsOfFile:_prefs]])) return @"布局正在变化，稍后重试。";
+    item[@"id"] = @"automatic";
+    item[@"date"] = now;
+    return [self store:item];
+}
 - (NSString *)save:(NSString *)name {
     name = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return [self checkName:name except:nil] ?: [self store:[self capture:name]];
 }
 - (NSString *)rename:(NSString *)key name:(NSString *)name {
+    if ([key isEqual:@"automatic"]) return @"自动备份名称固定。";
     NSMutableDictionary *item = [[self read:key] mutableCopy];
     if (!item) return @"配置不存在或已损坏。";
     name = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

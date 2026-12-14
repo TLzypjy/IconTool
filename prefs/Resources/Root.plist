@@ -69,7 +69,7 @@
 			<key>label</key>
 			<string>备份与恢复</string>
 			<key>footerText</key>
-			<string>点击配置恢复，左滑改名或删除。仅点击「备份当前布局」并保存时创建备份。小组件仅保存桌面布局中的记录。</string>
+			<string>每三天自动备份一次，仅保留最新一份。点击配置恢复，手动备份可左滑改名或删除。小组件仅保存桌面布局中的记录。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
