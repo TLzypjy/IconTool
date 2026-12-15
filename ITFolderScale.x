@@ -92,11 +92,21 @@ static BOOL ITInFolder(SBIconView *v) {
 }
 
 // 保留系统预览图的画布和格心，绝不缩放整个 wrapper。
+// 封面图是 SBIconGridImage 时按它自己的行列切分：布局改到 5×5 以上后，
+// 系统封面网格未必跟文件夹展开网格同尺寸，按展开网格切会把小图标切坏。
+@interface UIImage (ITGridImageMetrics)
+- (NSUInteger)numberOfColumns;
+- (NSUInteger)numberOfRows;
+@end
 static UIImage *ITPreview(UIImage *source) {
     CGImageRef bitmap = source.CGImage;
     if (!bitmap || source.imageOrientation != UIImageOrientationUp) return source;
     size_t w = CGImageGetWidth(bitmap), h = CGImageGetHeight(bitmap);
-    if (w < (size_t)grid.x || h < (size_t)grid.y || w > 1024 || h > 1024) return source;
+    BOOL metrics = [source respondsToSelector:@selector(numberOfColumns)] && [source respondsToSelector:@selector(numberOfRows)];
+    NSUInteger cols = metrics ? [source numberOfColumns] : (NSUInteger)grid.x;
+    NSUInteger rows = metrics ? [source numberOfRows] : (NSUInteger)grid.y;
+    if (!cols || !rows || cols > 16 || rows > 16) { cols = (NSUInteger)grid.x; rows = (NSUInteger)grid.y; }
+    if (w < cols || h < rows || w > 1024 || h > 1024) return source;
     CGFloat s = source.scale;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = s; format.opaque = NO;
@@ -104,14 +114,14 @@ static UIImage *ITPreview(UIImage *source) {
     __block BOOL valid = YES;
     UIImage *output = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
-        for (NSInteger y = 0; y < grid.y; y++) for (NSInteger x = 0; x < grid.x; x++) {
-            CGFloat l = round((CGFloat)w*x/grid.x), r = round((CGFloat)w*(x+1)/grid.x);
-            CGFloat t = round((CGFloat)h*y/grid.y), b = round((CGFloat)h*(y+1)/grid.y);
+        for (NSInteger y = 0; y < (NSInteger)rows; y++) for (NSInteger x = 0; x < (NSInteger)cols; x++) {
+            CGFloat l = round((CGFloat)w*x/cols), r = round((CGFloat)w*(x+1)/cols);
+            CGFloat t = round((CGFloat)h*y/rows), b = round((CGFloat)h*(y+1)/rows);
             CGImageRef part = CGImageCreateWithImageInRect(bitmap, CGRectMake(l,t,r-l,b-t));
             if (!part) { valid = NO; return; }
             // 源图仍按完整网格切分，只将目标格心向内收，避免二次缩小小图标。
             const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
-            CGFloat cw = w * span / (s * grid.x), ch = h * span / (s * grid.y);
+            CGFloat cw = w * span / (s * cols), ch = h * span / (s * rows);
             CGRect cell = CGRectMake(w * inset / s + x*cw, h * inset / s + y*ch, cw, ch);
             CGFloat factor = MIN(ITScale / span, 1.0);
             CGRect dest = CGRectInset(cell,cw*(1-factor)/2,ch*(1-factor)/2);
@@ -124,33 +134,75 @@ static UIImage *ITPreview(UIImage *source) {
     }];
     return valid && output ? output : source;
 }
-// 系统用外层 transform 做展开动画，内部图层单独应用用户比例。
-static char ITContentBase, ITContentApplied;
-static void ITScaleContents(SBIconView *view, BOOL inside) {
+// 展开动画期间系统会自己操作外层 transform，此阶段只缩放内部图层，避免互相覆盖；
+// 静止在文件夹内时直接缩放整个 layer，让人工/系统图标底板与外圈一起缩小，不留透明边框。
+static char ITZoomOwner, ITZoomViews;
+static char ITContentBase, ITContentApplied, ITLayerBase, ITLayerApplied;
+static void ITRemoveSublayerScale(SBIconView *view) {
     NSValue *last = objc_getAssociatedObject(view, &ITContentApplied);
-    if (!inside && !last) return;
+    if (!last) return;
     CALayer *layer = view.layer;
-    CATransform3D current = layer.sublayerTransform;
-    BOOL ours = last && CATransform3DEqualToTransform(current, last.CATransform3DValue);
-    if (inside && ours) return;
-    CATransform3D target = current;
-    if (inside) {
-        target = CATransform3DScale(current, ITScale, ITScale, 1);
-        objc_setAssociatedObject(view, &ITContentBase, [NSValue valueWithCATransform3D:current], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &ITContentApplied, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        if (ours) target = [objc_getAssociatedObject(view, &ITContentBase) CATransform3DValue];
-        objc_setAssociatedObject(view, &ITContentBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &ITContentApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!ours) return;
+    if (CATransform3DEqualToTransform(layer.sublayerTransform, last.CATransform3DValue)) {
+        NSValue *base = objc_getAssociatedObject(view, &ITContentBase);
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        layer.sublayerTransform = base ? base.CATransform3DValue : CATransform3DIdentity;
+        [CATransaction commit];
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
+    objc_setAssociatedObject(view, &ITContentBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &ITContentApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ITRemoveLayerScale(SBIconView *view) {
+    NSValue *last = objc_getAssociatedObject(view, &ITLayerApplied);
+    if (!last) return;
+    CALayer *layer = view.layer;
+    if (CATransform3DEqualToTransform(layer.transform, last.CATransform3DValue)) {
+        NSValue *base = objc_getAssociatedObject(view, &ITLayerBase);
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        layer.transform = base ? base.CATransform3DValue : CATransform3DIdentity;
+        [CATransaction commit];
+    }
+    objc_setAssociatedObject(view, &ITLayerBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &ITLayerApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void ITApplySublayerScale(SBIconView *view) {
+    CALayer *layer = view.layer;
+    NSValue *last = objc_getAssociatedObject(view, &ITContentApplied);
+    CATransform3D current = layer.sublayerTransform;
+    if (last && CATransform3DEqualToTransform(current, last.CATransform3DValue)) return;
+    CATransform3D target = CATransform3DScale(current, ITScale, ITScale, 1);
+    objc_setAssociatedObject(view, &ITContentBase, [NSValue valueWithCATransform3D:current], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &ITContentApplied, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
     layer.sublayerTransform = target;
     [CATransaction commit];
 }
+static void ITApplyLayerScale(SBIconView *view) {
+    CALayer *layer = view.layer;
+    NSValue *last = objc_getAssociatedObject(view, &ITLayerApplied);
+    CATransform3D current = layer.transform;
+    if (last && CATransform3DEqualToTransform(current, last.CATransform3DValue)) return;
+    CATransform3D target = CATransform3DScale(current, ITScale, ITScale, 1);
+    objc_setAssociatedObject(view, &ITLayerBase, [NSValue valueWithCATransform3D:current], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &ITLayerApplied, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    layer.transform = target;
+    [CATransaction commit];
+}
+static void ITScaleContents(SBIconView *view, BOOL inside) {
+    if (!inside) {
+        ITRemoveLayerScale(view);
+        ITRemoveSublayerScale(view);
+        return;
+    }
+    if (objc_getAssociatedObject(view, &ITZoomOwner) != nil) {
+        ITRemoveLayerScale(view);
+        ITApplySublayerScale(view);
+    } else {
+        ITRemoveSublayerScale(view);
+        ITApplyLayerScale(view);
+    }
+}
 // 动画代理视图未必带 Folder 位置。仅在内部文件夹过渡期间标记，结束后按真实位置恢复。
-static char ITZoomOwner, ITZoomViews;
 static BOOL ITNeedsScale(SBIconView *view) {
     return objc_getAssociatedObject(view, &ITZoomOwner) != nil || ITInFolder(view);
 }

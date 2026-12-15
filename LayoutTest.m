@@ -234,4 +234,9 @@ int main(void) { @autoreleasepool {
     assert(remainingFolders==1 && [loose containsObject:@"com.b.app"] && [loose containsObject:@"com.c.app"]);
     assert(![[NSDictionary dictionaryWithContentsOfFile:prefs] objectForKey:@"pendingRemovals"]);
     NSLog(@"PASS deleted folder strips from desktop and spreads its icons even after desktop drift");
+    // 源码级约束：封面切分读取 SBIconGridImage 自己的行列；静止缩放走整层 transform。
+    NSError *scaleErr = nil;
+    NSString *scaleSrc = [NSString stringWithContentsOfFile:[@(__FILE__) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"ITFolderScale.x"] encoding:NSUTF8StringEncoding error:&scaleErr];
+    assert(scaleSrc.length && [scaleSrc rangeOfString:@"[source numberOfColumns]"].location != NSNotFound && [scaleSrc rangeOfString:@"[source numberOfRows]"].location != NSNotFound);
+    assert([scaleSrc rangeOfString:@"layer.transform = target"].location != NSNotFound && [scaleSrc rangeOfString:@"ITZoomOwner"].location != NSNotFound);
 } return 0; }
