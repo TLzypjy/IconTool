@@ -294,10 +294,40 @@ static void ITApplyLayerScale(SBIconView *view) {
     [CATransaction commit];
 }
 // SystemBox（com.wkk.systembox）的「图标阴影」把独立 CALayer 通过 SBIconView.shadowLayer
-// 插在图标视图 layer 最底层。SystemBox 生成阴影时会按 iconImageFrame.width / 60 自行
-// 缩放阴影图层；IconTool 原生缩放 iconImageInfo 后这个宽度可能跟着变，再叠加一层固定倍率
-// 在放大时就会双重放大。这里按「最终阴影倍率恒等于 ITScale」计算补偿倍率，0.5–1.5 档都对齐。
-static char ITSharedShadowBaseKey, ITSharedShadowAppliedKey;
+// 插在图标视图 layer 最底层。它用的是带大片透明边距的圆角方片素材；IconTool 缩放图标后
+// 阴影层仍按素材原比例绘制，圆角方片本体比图标略大。这里按素材实际不透明区域比例
+// 反算 bounds，让阴影方片可见部分与图标可见尺寸对齐，0.5–1.5 全档一致。
+static char ITSharedShadowBaseKey, ITSharedShadowAppliedKey, ITSharedShadowRatioKey;
+static CGFloat ITShadowContentRatio(CALayer *shadow) {
+    if (!shadow.contents) return 0;
+    NSNumber *cached = objc_getAssociatedObject(shadow, &ITSharedShadowRatioKey);
+    if (cached) return cached.doubleValue;
+    CGImageRef image = (__bridge CGImageRef)shadow.contents;
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    if (w < 2 || h < 2 || w > 2048 || h > 2048) return 0;
+    uint8_t *pixels = calloc(w * h, 4);
+    if (!pixels) return 0;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, w, h, 8, w * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!ctx) { free(pixels); return 0; }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(ctx);
+    size_t minX = w, maxX = 0;
+    for (size_t y = 0; y < h; y++) {
+        for (size_t x = 0; x < w; x++) {
+            if (pixels[(y * w + x) * 4 + 3] > 24) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+            }
+        }
+    }
+    free(pixels);
+    if (maxX <= minX) return 0;
+    CGFloat ratio = (CGFloat)(maxX - minX + 1) / (CGFloat)w;
+    objc_setAssociatedObject(shadow, &ITSharedShadowRatioKey, @(ratio), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return ratio;
+}
 static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
     if (!ITNativeScale) return;
     SEL sel = NSSelectorFromString(@"shadowLayer");
@@ -323,19 +353,13 @@ static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
                 visibleW = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel).size.width;
             }
         }
-        // 阴影素材按 60pt 图标绘制（样式图自带透明边距）。目标 bounds 宽度按
-        // 素材原始宽度 × 实际图标可见宽度 / 60，再除以系统当前已设 bounds，
-        // 得到补偿倍率；无论 SystemBox 是否按旧 frame 缩放或时序先后，最终阴影都对齐实际图标。
+        // 阴影素材自带透明边距：按不透明区域占素材宽度的比例反算 bounds，
+        // 使阴影方片的可见宽度正好等于实际图标可见宽度。
         CGFloat curW = shadow.bounds.size.width;
         CGFloat factor = ITScale;
         if (visibleW > 1 && curW > 1) {
-            CGFloat assetW = curW;
-            if (shadow.contents) {
-                size_t px = CGImageGetWidth((__bridge CGImageRef)shadow.contents);
-                CGFloat cs = shadow.contentsScale > 0 ? shadow.contentsScale : 3.0;
-                if (px > 0) assetW = px / cs;
-            }
-            CGFloat targetW = assetW * visibleW / 60.0;
+            CGFloat ratio = ITShadowContentRatio(shadow);
+            CGFloat targetW = ratio > 0.05 ? visibleW / ratio : curW * ITScale;
             factor = targetW / curW;
         }
         CATransform3D target = CATransform3DScale(base.CATransform3DValue, factor, factor, 1);
