@@ -6,6 +6,7 @@
 #import "ITGrid.h"
 static ITGrid grid;
 static Class ITDockList, ITRootList, ITFolderList, ITFloatyFolder, ITFloatingDock, ITIconClass, ITFolderClass;
+static CGFloat ITScale;
 typedef struct { CGSize size; CGFloat scale; CGFloat cornerRadius; } ITIconImageInfo;
 @interface SBIconListGridLayoutConfiguration : NSObject
 @property(nonatomic) NSUInteger numberOfPortraitColumns, numberOfPortraitRows, numberOfLandscapeColumns, numberOfLandscapeRows;
@@ -110,7 +111,6 @@ static char ITChecked;
 @interface SBIconView : UIView
 - (NSString *)location;
 @end
-static CGFloat ITScale;
 static const CGFloat ITPreviewInset = 0.10;
 static _Thread_local BOOL ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
