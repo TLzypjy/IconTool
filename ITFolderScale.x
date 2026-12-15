@@ -15,31 +15,30 @@ typedef struct { CGSize size; CGFloat scale; CGFloat cornerRadius; } ITIconImage
 @end
 static BOOL ITNativeScale;
 static BOOL ITUsesGridImageCover;
-static char ITInfoBaseKey, ITInfoAppliedKey;
+static BOOL ITInfoBaseReady;
+static ITIconImageInfo ITInfoBase;
 static BOOL ITInfoEqual(ITIconImageInfo a, ITIconImageInfo b) {
     return fabs(a.size.width-b.size.width) < 0.001 && fabs(a.size.height-b.size.height) < 0.001 &&
            fabs(a.scale-b.scale) < 0.001 && fabs(a.cornerRadius-b.cornerRadius) < 0.001;
 }
 // 直接改系统布局配置里的图标图像尺寸：展开后的图标由 SpringBoard 原生布局缩小，
 // 任何附加在图标位上的底板/装饰、标签位置和开合动画都会一起按真实尺寸走。
+// 系统/插件会复制配置对象，复制品拿不到关联对象；用首次见到的未缩放值作基准，
+// 无论配置被调用多少次、复制多少份，都只缩到 base * ITScale，避免重复缩小。
 static void ITScaleGridConfig(SBIconListGridLayoutConfiguration *c) {
-    if (!ITNativeScale || !c || ![c respondsToSelector:@selector(setIconImageInfo:)] || ![c respondsToSelector:@selector(iconImageInfo)]) return;
+    if (!ITNativeScale || ITScale == 1.0 || !c) return;
+    if (![c respondsToSelector:@selector(setIconImageInfo:)] || ![c respondsToSelector:@selector(iconImageInfo)]) return;
     ITIconImageInfo cur = [c iconImageInfo];
     if (cur.size.width <= 1 || cur.size.height <= 1) return;
-    NSValue *applied = objc_getAssociatedObject(c, &ITInfoAppliedKey);
-    ITIconImageInfo last;
-    if (applied) { [applied getValue:&last]; if (ITInfoEqual(cur, last)) return; }
-    NSValue *stored = objc_getAssociatedObject(c, &ITInfoBaseKey);
-    ITIconImageInfo base = cur;
-    if (stored) [stored getValue:&base];
-    ITIconImageInfo target = base;
+    if (!ITInfoBaseReady) {
+        ITInfoBase = cur;
+        ITInfoBaseReady = YES;
+    }
+    ITIconImageInfo target = ITInfoBase;
     target.size.width *= ITScale;
     target.size.height *= ITScale;
     target.cornerRadius *= ITScale;
-    NSValue *baseVal = [NSValue valueWithBytes:&base objCType:@encode(ITIconImageInfo)];
-    NSValue *targetVal = [NSValue valueWithBytes:&target objCType:@encode(ITIconImageInfo)];
-    objc_setAssociatedObject(c, &ITInfoBaseKey, baseVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(c, &ITInfoAppliedKey, targetVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (ITInfoEqual(cur, target)) return;
     [c setIconImageInfo:target];
 }
 static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
@@ -48,6 +47,7 @@ static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
     c.numberOfPortraitRows = grid.y;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = grid.x;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = grid.y;
+    ITScaleGridConfig(c);
 }
 %group ITGridOptions
 %hook SBHDefaultIconListLayoutProvider
@@ -104,6 +104,7 @@ static char ITChecked;
     objc_setAssociatedObject(layout, &ITChecked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x != (NSUInteger)grid.x || y != (NSUInteger)grid.y) ITConfigure(c);
+    else ITScaleGridConfig(c);
     return layout;
 }
 %end
@@ -111,8 +112,8 @@ static char ITChecked;
 @interface SBIconView : UIView
 - (NSString *)location;
 @end
-static const CGFloat ITPreviewInset = 0.16;
-static _Thread_local BOOL ITInZoomCalculation;
+static const CGFloat ITPreviewInset = 0.10;
+static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static BOOL ITDesktopPreview(UIView *wrapper);
 static char ITSource, ITRendered, ITUpdating;
@@ -314,6 +315,18 @@ static BOOL ITNeedsScale(SBIconView *view) {
 }
 %group ITInnerZoom
 %hook _SBInnerFolderIconZoomAnimator
+// 动画准备和逐帧更新都可能读取封面小图标坐标；整个过程中都按预览后的落点计算，
+// 否则关闭动画最后会从原尺寸突然跳到缩小后的封面缩略图。
+- (void)_prepareAnimation {
+    NSInteger prior = ITInZoomCalculation;
+    ITInZoomCalculation = prior + 1;
+    @try { %orig; } @finally { ITInZoomCalculation = prior; }
+}
+- (void)_setAnimationFraction:(double)fraction {
+    NSInteger prior = ITInZoomCalculation;
+    ITInZoomCalculation = prior + 1;
+    @try { %orig; } @finally { ITInZoomCalculation = prior; }
+}
 - (void)_calculateZoomedOffset:(CGPoint *)offset scale:(CGPoint *)scale forIcon:(id)icon withView:(id)view {
     if ([view isKindOfClass:ITIconClass] && ![icon isKindOfClass:ITFolderClass]) {
         NSHashTable *views = objc_getAssociatedObject(self, &ITZoomViews);
@@ -337,8 +350,8 @@ static BOOL ITNeedsScale(SBIconView *view) {
             });
         }
     }
-    BOOL prior = ITInZoomCalculation;
-    ITInZoomCalculation = YES;
+    NSInteger prior = ITInZoomCalculation;
+    ITInZoomCalculation = prior + 1;
     @try { %orig; } @finally { ITInZoomCalculation = prior; }
 }
 - (void)_cleanupAnimation {
@@ -474,15 +487,19 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
 }
 %end
 %end
-%group ITMiniPath
+%group ITMiniVisible
 %hook SBFolderIconImageView
-- (CGRect)frameForMiniIconAtIndexPath:(id)path {
+- (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
     @try { CGRect frame = %orig; return ITLanding(self, frame); }
     @finally { ITReadingMiniFrame = NO; }
 }
-- (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
+%end
+%end
+%group ITMiniPath
+%hook SBFolderIconImageView
+- (CGRect)frameForMiniIconAtIndexPath:(id)path {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
     @try { CGRect frame = %orig; return ITLanding(self, frame); }
@@ -604,6 +621,9 @@ static void ITStartBackupTimer(void) {
             if (cover) {
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndex:)]) {
                     %init(ITMiniFrame);
+                }
+                if ([cover instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
+                    %init(ITMiniVisible);
                 }
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
                     %init(ITMiniPath);
