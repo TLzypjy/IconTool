@@ -192,6 +192,7 @@ int main(void) { @autoreleasepool {
     assert([dockState writeToFile:path atomically:YES]);
     NSSet *selectable = [LayoutTest homeScreenBundleIDs];
     assert([selectable containsObject:@"page.app"] && ![selectable containsObject:@"dock.app"]);
+    assert([ghostState writeToFile:path atomically:YES]);
     folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"测试",@"apps":@[@"com.real.app",@"com.ghost.host"]}] mutableCopy];
     assert([@{@"folders":folders} writeToFile:prefs atomically:YES]);
     assert([LayoutTest syncFoldersToIconState]);
