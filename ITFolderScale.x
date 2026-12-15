@@ -386,7 +386,14 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
 static CGRect ITLanding(UIView *view, CGRect frame) {
     CGRect bounds = view.bounds;
     if (!ITDesktopPreview(view) || CGRectIsEmpty(frame) || !CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) return frame;
-    return CGRectOffset(frame, 2*ITPreviewInset*(CGRectGetMidX(bounds)-CGRectGetMidX(frame)), 2*ITPreviewInset*(CGRectGetMidY(bounds)-CGRectGetMidY(frame)));
+    const CGFloat span = 1 - 2 * ITPreviewInset;
+    CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    CGPoint bc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    // 关闭/展开动画的落点必须和封面预览一致：格心按 80% 收拢，尺寸同步缩到最终缩略图大小。
+    CGSize size = CGSizeMake(frame.size.width * MIN(ITScale, span), frame.size.height * MIN(ITScale, span));
+    center.x = bc.x + span * (center.x - bc.x);
+    center.y = bc.y + span * (center.y - bc.y);
+    return CGRectMake(center.x - size.width/2, center.y - size.height/2, size.width, size.height);
 }
 %group ITMiniFrame
 %hook SBFolderIconImageView
@@ -405,6 +412,35 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
     ITReadingMiniFrame = YES;
     @try { CGRect frame = %orig; return ITLanding(self, frame); }
     @finally { ITReadingMiniFrame = NO; }
+}
+- (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
+    if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
+    ITReadingMiniFrame = YES;
+    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @finally { ITReadingMiniFrame = NO; }
+}
+%end
+%end
+// iOS 26 图标玻璃分组会在每个图标后面单独铺一个原尺寸磨砂底板，不随图标视图 transform 缩放。
+// 文件夹展开状态关闭分组底板，避免缩小后的图标外圈残留大边框。
+@interface SBIconListView : UIView
+- (BOOL)usesGlassGroup;
+- (void)setUsesGlassGroup:(BOOL)flag;
+@end
+static BOOL ITGlassFolderList(UIView *view) {
+    if ([view isKindOfClass:ITFolderList]) return YES;
+    for (UIView *p = view.superview; p; p = p.superview) if ([p isKindOfClass:ITFloatyFolder]) return YES;
+    return NO;
+}
+%group ITFolderGlass
+%hook SBIconListView
+- (BOOL)usesGlassGroup {
+    if (ITGlassFolderList(self)) return NO;
+    return %orig;
+}
+- (void)setUsesGlassGroup:(BOOL)flag {
+    if (ITGlassFolderList(self)) flag = NO;
+    %orig;
 }
 %end
 %end
@@ -470,6 +506,10 @@ static void ITStartBackupTimer(void) {
             ITDockList = NSClassFromString(@"SBDockIconListView");
             ITRootList = NSClassFromString(@"SBRootIconListView");
             ITFolderList = NSClassFromString(@"SBFolderIconListView");
+            Class listBase = NSClassFromString(@"SBIconListView");
+            if (listBase && [listBase instancesRespondToSelector:@selector(usesGlassGroup)] && [listBase instancesRespondToSelector:@selector(setUsesGlassGroup:)]) {
+                %init(ITFolderGlass);
+            }
             ITFloatyFolder = NSClassFromString(@"SBFloatyFolderView");
             ITFloatingDock = NSClassFromString(@"SBFloatingDockView");
             ITIconClass = NSClassFromString(@"SBIconView");
