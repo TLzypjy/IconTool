@@ -214,7 +214,8 @@ int main(void) { @autoreleasepool {
     folders = [@[@{@"id":delA,@"name":@"保留",@"apps":@[@"com.a.app"]},@{@"id":delB,@"name":@"删除",@"apps":@[@"com.b.app",@"com.c.app"]}] mutableCopy];
     NSDictionary *delState = @{@"iconLists":@[@[@"com.a.app",@"com.b.app",@"com.c.app"]],@"listUniqueIdentifiers":@[@"home"]};
     assert([delState writeToFile:path atomically:YES]);
-    assert([@{@"folders":folders,@"managedIDs":@[delA,delB]} writeToFile:prefs atomically:YES]);
+    NSDictionary *delPrefs = @{@"folders":folders,@"managedIDs":@[delA,delB]};
+    assert([delPrefs writeToFile:prefs atomically:YES]);
     assert([LayoutTest syncFoldersToIconState]);
     NSDictionary *delBase = @{@"folders":folders,@"managedIDs":@[delA,delB],@"desktopBaseline":@{delA:folders[0],delB:folders[1]}};
     assert([delBase writeToFile:prefs atomically:YES]);
