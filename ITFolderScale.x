@@ -458,7 +458,7 @@ static BOOL ITGlassFolderList(UIView *view) {
 %end
 // iOS 26 文件夹封面改用图层绘制小图标（usesLayersForMiniIcons），不再经过旧网格图片。
 // 页面网格容器铺满外框时 6×6 会溢出圆角：按 80% 收拢到玻璃内并裁成圆角。
-@interface SBFolderIconImageView : UIImageView
+@interface SBFolderIconImageView (ITCover)
 - (BOOL)usesLayersForMiniIcons;
 - (void)setPageGridClipsToBounds:(BOOL)flag;
 - (void)setPageGridCornerRadius:(double)radius;
