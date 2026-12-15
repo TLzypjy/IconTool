@@ -513,6 +513,43 @@ static BOOL ITGlassFolderList(UIView *view) {
 %end
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
+// 关闭文件夹时系统会把实时打开的文件夹缩放视图（_crossfadeScalingView）叠在文件夹图标上，
+// 按 visibleBounds 铺满整个封面并与静态预览图交叉淡入淡出。ITPreview 已把静态预览图的内容
+// 收拢到 span（80%），实时视图仍按 100% 铺满，两者尺寸不一致，交叉淡入淡出时就会看到
+// 封面里的图标在关闭完成后缩一下。这里给实时交叉淡入视图乘上同一 span，让两者逐帧同位同大。
+static char ITCrossAppliedKey;
+static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host) {
+    if (!ITDesktopPreview(host)) return;
+    UIView *scaling = nil;
+    @try { scaling = [host valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    if (![scaling isKindOfClass:UIView.class]) return;
+    NSValue *applied = objc_getAssociatedObject(scaling, &ITCrossAppliedKey);
+    if (applied && CGAffineTransformEqualToTransform(scaling.transform, applied.CGAffineTransformValue)) return;
+    const CGFloat span = 1 - 2 * ITPreviewInset;
+    CGAffineTransform target = CGAffineTransformScale(scaling.transform, span, span);
+    objc_setAssociatedObject(scaling, &ITCrossAppliedKey, [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    scaling.transform = target;
+    [CATransaction commit];
+}
+%group ITFolderCrossfade
+%hook SBFolderIconImageView
+- (void)prepareToCrossfadeWithFloatyFolderView:(id)folder allowFolderInteraction:(BOOL)allow {
+    %orig;
+    ITMatchCrossfadeToPreview(self);
+}
+- (void)setFloatyFolderCrossfadeFraction:(double)fraction {
+    %orig;
+    ITMatchCrossfadeToPreview(self);
+}
+- (void)cleanupAfterFloatyFolderCrossfade {
+    UIView *scaling = nil;
+    @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    %orig;
+    if (scaling) objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+%end
+%end
 
 #import "prefs/ITSnapshots.h"
 static dispatch_source_t ITBackupTimer;
@@ -600,6 +637,9 @@ static void ITStartBackupTimer(void) {
             }
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
                 %init(ITMiniGrid);
+            }
+            if (cover && [cover instancesRespondToSelector:@selector(prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:)]) {
+                %init(ITFolderCrossfade);
             }
             %init;
         }
