@@ -293,40 +293,98 @@ static void ITApplyLayerScale(SBIconView *view) {
     layer.transform = target;
     [CATransaction commit];
 }
-// SystemBox（com.wkk.systembox）的「图标阴影」把独立 CALayer 通过 SBIconView.shadowLayer
-// 插在图标视图 layer 最底层。它用的是带大片透明边距的圆角方片素材；IconTool 缩放图标后
-// 阴影层仍按素材原比例绘制，圆角方片本体比图标略大。这里按素材实际不透明区域比例
-// 反算 bounds，让阴影方片可见部分与图标可见尺寸对齐，0.5–1.5 全档一致。
-static char ITSharedShadowBaseKey, ITSharedShadowAppliedKey, ITSharedShadowRatioKey;
-static CGFloat ITShadowContentRatio(CALayer *shadow) {
-    if (!shadow.contents) return 0;
-    NSNumber *cached = objc_getAssociatedObject(shadow, &ITSharedShadowRatioKey);
-    if (cached) return cached.doubleValue;
-    CGImageRef image = (__bridge CGImageRef)shadow.contents;
+// SystemBox（com.wkk.systembox）的「图标阴影」会用 SBIconView.shadowLayer 把一个独立
+// CALayer 插到图标视图最底层。阴影素材是中间镂空成圆角方框、四周带模糊投影的透明图：
+// 系统按素材原始比例绘制（bounds = 素材点尺寸 * iconImageFrame宽/60），但素材镂空框
+// 比 60pt 图标略宽（Systemxicon 镂空约占素材 52%，Systemxicon2 约 75%），直接画出来
+// 会在图标边缘留下 1~3pt 的缝，看起来像一圈没贴住的边。这里扫描素材的镂空内边界，
+// 再按当前阴影层实际 bounds/position 反算几何，把镂空框精确对齐图标实际显示框
+// （iconImageFrame）；不改 SystemBox 的开关和参数，离开文件夹后恢复原状。
+typedef struct { CGFloat left, top, right, bottom; } ITShadowHole;
+static char ITSharedShadowAppliedKey, ITSharedShadowBaseKey, ITSharedShadowHoleKey, ITSharedShadowSrcKey, ITSharedShadowPendingKey;
+static BOOL ITShadowHoleForLayer(CALayer *shadow, ITShadowHole *out) {
+    id contents = shadow.contents;
+    if (!contents) return NO;
+    if (CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) return NO;
+    NSValue *cached = objc_getAssociatedObject(shadow, &ITSharedShadowHoleKey);
+    if (cached && objc_getAssociatedObject(shadow, &ITSharedShadowSrcKey) == contents) {
+        [cached getValue:out];
+        return YES;
+    }
+    CGImageRef image = (__bridge CGImageRef)contents;
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
-    if (w < 2 || h < 2 || w > 2048 || h > 2048) return 0;
+    if (w < 8 || h < 8 || w > 2048 || h > 2048) return NO;
     uint8_t *pixels = calloc(w * h, 4);
-    if (!pixels) return 0;
+    if (!pixels) return NO;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(pixels, w, h, 8, w * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
-    if (!ctx) { free(pixels); return 0; }
+    if (!ctx) { free(pixels); return NO; }
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
     CGContextRelease(ctx);
-    size_t minX = w, maxX = 0;
-    for (size_t y = 0; y < h; y++) {
-        for (size_t x = 0; x < w; x++) {
-            if (pixels[(y * w + x) * 4 + 3] > 24) {
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-            }
-        }
-    }
+    uint8_t *alpha = malloc(w * h);
+    BOOL ok = alpha != NULL;
+    if (ok) for (size_t i = 0; i < w * h; i++) alpha[i] = pixels[i * 4 + 3];
     free(pixels);
-    if (maxX <= minX) return 0;
-    CGFloat ratio = (CGFloat)(maxX - minX + 1) / (CGFloat)w;
-    objc_setAssociatedObject(shadow, &ITSharedShadowRatioKey, @(ratio), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return ratio;
+    if (!ok) return NO;
+    const uint8_t threshold = 16;
+    size_t cx = w / 2, cy = h / 2;
+    size_t l = cx, r = cx, t = cy, b = cy;
+    ok = alpha[cy * w + cx] < threshold;
+    if (ok) {
+        while (l > 0 && alpha[cy * w + l - 1] < threshold) l--;
+        while (r + 1 < w && alpha[cy * w + r + 1] < threshold) r++;
+        while (t > 0 && alpha[(t - 1) * w + cx] < threshold) t--;
+        while (b + 1 < h && alpha[(b + 1) * w + cx] < threshold) b++;
+        ok = (r > l + 2) && (b > t + 2);
+    }
+    free(alpha);
+    if (!ok) return NO;
+    ITShadowHole hole;
+    hole.left = (CGFloat)l / (CGFloat)w;
+    hole.right = (CGFloat)(r + 1) / (CGFloat)w;
+    hole.top = (CGFloat)t / (CGFloat)h;
+    hole.bottom = (CGFloat)(b + 1) / (CGFloat)h;
+    if (hole.right - hole.left > 0.95 || hole.bottom - hole.top > 0.95) return NO;
+    NSValue *val = [NSValue valueWithBytes:&hole objCType:@encode(ITShadowHole)];
+    objc_setAssociatedObject(shadow, &ITSharedShadowHoleKey, val, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(shadow, &ITSharedShadowSrcKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    *out = hole;
+    return YES;
+}
+static void ITAlignSharedShadow(SBIconView *view, CALayer *shadow) {
+    SEL frameSel = NSSelectorFromString(@"iconImageFrame");
+    if (![view respondsToSelector:frameSel]) return;
+    CGRect icon = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel);
+    if (icon.size.width <= 1 || icon.size.height <= 1) return;
+    ITShadowHole hole;
+    if (!ITShadowHoleForLayer(shadow, &hole)) return;
+    CGRect bounds = shadow.bounds;
+    if (bounds.size.width <= 1 || bounds.size.height <= 1) return;
+    CGFloat holeW = (hole.right - hole.left) * bounds.size.width;
+    CGFloat holeH = (hole.bottom - hole.top) * bounds.size.height;
+    if (holeW <= 1 || holeH <= 1) return;
+    CGPoint holeCenter = CGPointMake(bounds.origin.x + (hole.left + hole.right) * 0.5 * bounds.size.width,
+                                     bounds.origin.y + (hole.top + hole.bottom) * 0.5 * bounds.size.height);
+    CGFloat sx = icon.size.width / holeW;
+    CGFloat sy = icon.size.height / holeH;
+    CGPoint anchor = shadow.anchorPoint;
+    CGPoint pos = shadow.position;
+    CGFloat tx = CGRectGetMidX(icon) - pos.x - sx * (holeCenter.x - anchor.x * bounds.size.width);
+    CGFloat ty = CGRectGetMidY(icon) - pos.y - sy * (holeCenter.y - anchor.y * bounds.size.height);
+    CATransform3D target = CATransform3DIdentity;
+    target.m11 = sx;
+    target.m22 = sy;
+    target.m41 = tx;
+    target.m42 = ty;
+    if (CATransform3DEqualToTransform(shadow.transform, target)) return;
+    if (!objc_getAssociatedObject(shadow, &ITSharedShadowAppliedKey)) {
+        objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, [NSValue valueWithCATransform3D:shadow.transform], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    shadow.transform = target;
+    [CATransaction commit];
 }
 static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
     if (!ITNativeScale) return;
@@ -335,44 +393,31 @@ static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
     id obj = ((id (*)(id, SEL))objc_msgSend)(view, sel);
     if (![obj isKindOfClass:CALayer.class]) return;
     CALayer *shadow = (CALayer *)obj;
-    NSValue *base = objc_getAssociatedObject(shadow, &ITSharedShadowBaseKey);
-    if (inside) {
-        if (!base) {
-            base = [NSValue valueWithCATransform3D:shadow.transform];
-            objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        CGFloat visibleW = 0;
-        SEL visSel = NSSelectorFromString(@"iconImageVisibleSize");
-        if ([view respondsToSelector:visSel]) {
-            CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(view, visSel);
-            visibleW = size.width;
-        }
-        if (visibleW <= 1) {
-            SEL frameSel = NSSelectorFromString(@"iconImageFrame");
-            if ([view respondsToSelector:frameSel]) {
-                visibleW = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel).size.width;
-            }
-        }
-        // 阴影素材自带透明边距：按不透明区域占素材宽度的比例反算 bounds，
-        // 使阴影方片的可见宽度正好等于实际图标可见宽度。
-        CGFloat curW = shadow.bounds.size.width;
-        CGFloat factor = ITScale;
-        if (visibleW > 1 && curW > 1) {
-            CGFloat ratio = ITShadowContentRatio(shadow);
-            CGFloat targetW = ratio > 0.05 ? visibleW / ratio : curW * ITScale;
-            factor = targetW / curW;
-        }
-        CATransform3D target = CATransform3DScale(base.CATransform3DValue, factor, factor, 1);
-        if (CATransform3DEqualToTransform(shadow.transform, target)) return;
+    if (!inside) {
+        if (!objc_getAssociatedObject(shadow, &ITSharedShadowAppliedKey)) return;
+        NSValue *base = objc_getAssociatedObject(shadow, &ITSharedShadowBaseKey);
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        shadow.transform = target;
+        shadow.transform = base ? base.CATransform3DValue : CATransform3DIdentity;
         [CATransaction commit];
-    } else if (base) {
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        shadow.transform = base.CATransform3DValue;
-        [CATransaction commit];
-        objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    ITAlignSharedShadow(view, shadow);
+    // SystemBox 和 IconTool 都会在图标布局时更新阴影层，钩子装载顺序不固定：
+    // 每次布局后排一次主队列复核，覆盖 SystemBox 在本轮最后才写入的 bounds/position。
+    if (!objc_getAssociatedObject(shadow, &ITSharedShadowPendingKey)) {
+        objc_setAssociatedObject(shadow, &ITSharedShadowPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak SBIconView *weakView = view;
+        __weak CALayer *weakShadow = shadow;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SBIconView *strongView = weakView;
+            CALayer *strongShadow = weakShadow;
+            if (strongShadow) objc_setAssociatedObject(strongShadow, &ITSharedShadowPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (strongView.window && strongShadow && strongView.layer == strongShadow.superlayer && ITInFolder(strongView)) {
+                ITAlignSharedShadow(strongView, strongShadow);
+            }
+        });
     }
 }
 static void ITScaleContents(SBIconView *view, BOOL inside) {
@@ -675,19 +720,19 @@ static void ITStartBackupTimer(void) {
             }
             %init(ITFolderLayout);
         }
+        // 原生配置生效时不再叠加图层缩放；仍初始化整页/文件夹翻页校正与落点钩子。
+        ITDockList = NSClassFromString(@"SBDockIconListView");
+        ITRootList = NSClassFromString(@"SBRootIconListView");
+        ITFolderList = NSClassFromString(@"SBFolderIconListView");
+        ITFloatyFolder = NSClassFromString(@"SBFloatyFolderView");
+        ITFloatingDock = NSClassFromString(@"SBFloatingDockView");
+        ITIconClass = NSClassFromString(@"SBIconView");
+        ITFolderClass = NSClassFromString(@"SBFolderIcon");
         if (grid.percent != 100) {
-            // 原生配置生效时不再叠加图层缩放；仍初始化整页/文件夹翻页校正与落点钩子。
-            ITDockList = NSClassFromString(@"SBDockIconListView");
-            ITRootList = NSClassFromString(@"SBRootIconListView");
-            ITFolderList = NSClassFromString(@"SBFolderIconListView");
             Class listBase = NSClassFromString(@"SBIconListView");
             if (listBase && [listBase instancesRespondToSelector:@selector(usesGlassGroup)] && [listBase instancesRespondToSelector:@selector(setUsesGlassGroup:)]) {
                 %init(ITFolderGlass);
             }
-            ITFloatyFolder = NSClassFromString(@"SBFloatyFolderView");
-            ITFloatingDock = NSClassFromString(@"SBFloatingDockView");
-            ITIconClass = NSClassFromString(@"SBIconView");
-            ITFolderClass = NSClassFromString(@"SBFolderIcon");
             if (ITIconClass && [ITFloatyFolder instancesRespondToSelector:@selector(scrollView)] &&
                 [ITFloatyFolder instancesRespondToSelector:@selector(scrollViewWillBeginDragging:)] &&
                 [ITFloatyFolder instancesRespondToSelector:@selector(_currentPageIndexDidChange)]) {
@@ -715,7 +760,9 @@ static void ITStartBackupTimer(void) {
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
                 %init(ITMiniGrid);
             }
-            %init;
         }
+        // 图标大小为 100% 时其余缩放钩子不启用，但文件夹内 SystemBox 阴影仍需对齐图标；
+        // ungrouped 的 SBIconView 布局钩子在 100% 时只命中阴影对齐（ITFolderChrome 会跳过）。
+        %init;
     }
 }
