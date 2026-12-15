@@ -574,7 +574,10 @@ static void ITStartBackupTimer(void) {
         ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);
-        ITNativeScale = [NSClassFromString(@"SBIconListGridLayoutConfiguration") instancesRespondToSelector:@selector(setIconImageInfo:)];
+        // iOS 16.1.1 上 iconImageInfo 只缩放系统绘制的图像；主题/遮罩插件额外挂载的
+        // 圆角框仍留在原尺寸。改用 SBIconView 整体 layer 缩放，让图标、主题遮罩和装饰同步缩小。
+        // 展开/关闭动画期仍走 sublayerTransform，避免抢系统外层动画 transform。
+        ITNativeScale = NO;
         ITUsesGridImageCover = NSClassFromString(@"_SBIconGridWrapperView") != nil;
         Class provider = NSClassFromString(@"SBHDefaultIconListLayoutProvider");
         if (prefs[@"folderX"] || prefs[@"folderY"] || prefs[@"folderPageSize"]) {
