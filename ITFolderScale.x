@@ -116,7 +116,7 @@ static const CGFloat ITPreviewInset = 0.10;
 static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static BOOL ITDesktopPreview(UIView *wrapper);
-static char ITSource, ITRendered, ITUpdating;
+static char ITSource, ITRendered, ITUpdating, ITPreviewCompressedKey;
 
 static BOOL ITInFolder(SBIconView *v) {
     // 预加载和复用时 location 可能滞后，以最近的实际容器为准。
@@ -421,6 +421,15 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
     UIImage *next = source;
     if (onDesktop && source) {
         next = last && source == objc_getAssociatedObject(wrapper, &ITSource) ? last : ITPreview(source);
+        if (last != next || next != source) {
+            Class coverClass = NSClassFromString(@"SBFolderIconImageView");
+            for (UIView *v = wrapper.superview; v && coverClass; v = v.superview) {
+                if ([v isKindOfClass:coverClass]) {
+                    objc_setAssociatedObject(v, &ITPreviewCompressedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    break;
+                }
+            }
+        }
     }
     objc_setAssociatedObject(wrapper, &ITSource, onDesktop ? source : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(wrapper, &ITRendered, onDesktop ? next : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -544,13 +553,14 @@ static BOOL ITGlassFolderList(UIView *view) {
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
 // 开合文件夹时系统会把实时文件夹内容视图（_crossfadeScalingView）叠在文件夹图标上并与
-// 静态封面预览图交叉淡入淡出。ITPreview 把静态预览图内容收拢到 span（80%），实时视图
-// 原样按 100% 铺满，直接交叉淡入就会看到图标突然缩一下。这里让实时视图缩放随系统的
-// crossfade fraction 连续变化：关闭时从 100% 收到 80%，完成瞬间与静态预览贴合；
-// 打开时从 80% 长回 100%，动画结束返回真实文件夹视图时完全一致，不再在收尾时跳一下。
+// 静态封面预览图交叉淡入淡出。ITPreview 已把静态预览图内容收拢到 span（80%），实时视图
+// 原样按 100% 铺满；若两者比例不一致，打开/关闭收尾时图标会突然缩一下。
+// 这里按系统 fraction 给实时视图乘同一套比例：打开前 80%→结束时 100%（与真实文件夹一致），
+// 关闭前 100%→结束时 80%（与静态预览图贴合），并让系统的 UIView 动画把这一次变化一起过渡。
+static _Thread_local BOOL ITPreparingCrossfade;
 static char ITCrossAppliedKey, ITCrossBaseKey;
 static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fraction) {
-    if (!ITDesktopPreview(host)) return;
+    if (!objc_getAssociatedObject(host, &ITPreviewCompressedKey) && !ITDesktopPreview(host)) return;
     UIView *scaling = nil;
     @try { scaling = [host valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     if (![scaling isKindOfClass:UIView.class]) return;
@@ -567,18 +577,21 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     if (applied && CGAffineTransformEqualToTransform(target, applied.CGAffineTransformValue) &&
         CGAffineTransformEqualToTransform(scaling.transform, target)) return;
     objc_setAssociatedObject(scaling, &ITCrossAppliedKey, [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    // 系统在 UIView 动画块内改 fraction；这里同步改 transform 让动画一并插值，避免起止瞬间跳变。
     scaling.transform = target;
-    [CATransaction commit];
 }
 %group ITFolderCrossfade
 %hook SBFolderIconImageView
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)folder allowFolderInteraction:(BOOL)allow {
-    %orig;
-    ITMatchCrossfadeToPreview(self, 0.0);
+    BOOL prior = ITPreparingCrossfade;
+    ITPreparingCrossfade = YES;
+    @try { %orig; } @finally { ITPreparingCrossfade = prior; }
+    // allowFolderInteraction 传入的是文件夹当前是否打开：关闭动画从 100% 开始，打开动画从 80% 开始。
+    ITMatchCrossfadeToPreview(self, allow ? 1.0 : 0.0);
 }
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
+    if (ITPreparingCrossfade) return;
     ITMatchCrossfadeToPreview(self, fraction);
 }
 - (void)cleanupAfterFloatyFolderCrossfade {
