@@ -6,15 +6,48 @@
 #import "ITGrid.h"
 static ITGrid grid;
 static Class ITDockList, ITRootList, ITFolderList, ITFloatyFolder, ITFloatingDock, ITIconClass, ITFolderClass;
+typedef struct { CGSize size; CGFloat scale; CGFloat cornerRadius; } ITIconImageInfo;
 @interface SBIconListGridLayoutConfiguration : NSObject
 @property(nonatomic) NSUInteger numberOfPortraitColumns, numberOfPortraitRows, numberOfLandscapeColumns, numberOfLandscapeRows;
+- (ITIconImageInfo)iconImageInfo;
+- (void)setIconImageInfo:(ITIconImageInfo)info;
 @end
+static BOOL ITNativeScale;
+static BOOL ITUsesGridImageCover;
+static char ITInfoBaseKey, ITInfoAppliedKey;
+static BOOL ITInfoEqual(ITIconImageInfo a, ITIconImageInfo b) {
+    return fabs(a.size.width-b.size.width) < 0.001 && fabs(a.size.height-b.size.height) < 0.001 &&
+           fabs(a.scale-b.scale) < 0.001 && fabs(a.cornerRadius-b.cornerRadius) < 0.001;
+}
+// 直接改系统布局配置里的图标图像尺寸：展开后的图标由 SpringBoard 原生布局缩小，
+// 任何附加在图标位上的底板/装饰、标签位置和开合动画都会一起按真实尺寸走。
+static void ITScaleGridConfig(SBIconListGridLayoutConfiguration *c) {
+    if (!ITNativeScale || !c || ![c respondsToSelector:@selector(setIconImageInfo:)] || ![c respondsToSelector:@selector(iconImageInfo)]) return;
+    ITIconImageInfo cur = [c iconImageInfo];
+    if (cur.size.width <= 1 || cur.size.height <= 1) return;
+    NSValue *applied = objc_getAssociatedObject(c, &ITInfoAppliedKey);
+    ITIconImageInfo last;
+    if (applied) { [applied getValue:&last]; if (ITInfoEqual(cur, last)) return; }
+    NSValue *stored = objc_getAssociatedObject(c, &ITInfoBaseKey);
+    ITIconImageInfo base = cur;
+    if (stored) [stored getValue:&base];
+    ITIconImageInfo target = base;
+    target.size.width *= ITScale;
+    target.size.height *= ITScale;
+    target.cornerRadius *= ITScale;
+    NSValue *baseVal = [NSValue valueWithBytes:&base objCType:@encode(ITIconImageInfo)];
+    NSValue *targetVal = [NSValue valueWithBytes:&target objCType:@encode(ITIconImageInfo)];
+    objc_setAssociatedObject(c, &ITInfoBaseKey, baseVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(c, &ITInfoAppliedKey, targetVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [c setIconImageInfo:target];
+}
 static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
     if (![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] || ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
     c.numberOfPortraitColumns = grid.x;
     c.numberOfPortraitRows = grid.y;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = grid.x;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = grid.y;
+    ITScaleGridConfig(c);
 }
 %group ITGridOptions
 %hook SBHDefaultIconListLayoutProvider
@@ -69,6 +102,7 @@ static char ITChecked;
     objc_setAssociatedObject(layout, &ITChecked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x != (NSUInteger)grid.x || y != (NSUInteger)grid.y) ITConfigure(c);
+    else ITScaleGridConfig(c);
     return layout;
 }
 %end
@@ -229,6 +263,7 @@ static void ITApplyLayerScale(SBIconView *view) {
     [CATransaction commit];
 }
 static void ITScaleContents(SBIconView *view, BOOL inside) {
+    if (ITNativeScale) return;
     if (!inside) {
         ITRemoveLayerScale(view);
         ITRemoveSublayerScale(view);
@@ -387,12 +422,15 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
     CGRect bounds = view.bounds;
     if (!ITDesktopPreview(view) || CGRectIsEmpty(frame) || !CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) return frame;
     const CGFloat span = 1 - 2 * ITPreviewInset;
+    // iOS 16 封面是缩略图图片：ITPreview 内部已收拢一次 span，网格容器再整体收拢一次 span。
+    // iOS 26 图层封面只由容器收拢一次。落点的位置/尺寸必须与最终封面缩略图完全相同。
+    const CGFloat pos = ITUsesGridImageCover ? span * span : span;
+    const CGFloat sizeFactor = ITUsesGridImageCover ? span * MIN(ITScale, span) : span;
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     CGPoint bc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-    // 关闭/展开动画的落点必须和封面预览一致：格心按 80% 收拢，尺寸同步缩到最终缩略图大小。
-    CGSize size = CGSizeMake(frame.size.width * span, frame.size.height * span);
-    center.x = bc.x + span * (center.x - bc.x);
-    center.y = bc.y + span * (center.y - bc.y);
+    CGSize size = CGSizeMake(frame.size.width * sizeFactor, frame.size.height * sizeFactor);
+    center.x = bc.x + pos * (center.x - bc.x);
+    center.y = bc.y + pos * (center.y - bc.y);
     return CGRectMake(center.x - size.width/2, center.y - size.height/2, size.width, size.height);
 }
 %group ITMiniFrame
@@ -470,16 +508,18 @@ static BOOL ITGlassFolderList(UIView *view) {
     UIView *grid = nil;
     @try { grid = [self valueForKey:@"_pageGridContainer"]; } @catch (__unused NSException *e) {}
     if (![grid isKindOfClass:UIView.class]) return;
-    if ([self respondsToSelector:@selector(setPageGridClipsToBounds:)]) [self setPageGridClipsToBounds:YES];
-    if ([self respondsToSelector:@selector(setPageGridCornerRadius:)]) [self setPageGridCornerRadius:MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.2237];
-    if ([self respondsToSelector:@selector(usesLayersForMiniIcons)] && [self usesLayersForMiniIcons]) {
-        const CGFloat span = 1 - 2 * ITPreviewInset;
-        CATransform3D target = CATransform3DMakeScale(span, span, 1);
-        if (!CATransform3DEqualToTransform(grid.layer.transform, target)) {
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            grid.layer.transform = target;
-            [CATransaction commit];
-        }
+    const CGFloat span = 1 - 2 * ITPreviewInset;
+    CGFloat side = MIN(CGRectGetWidth(grid.bounds), CGRectGetHeight(grid.bounds));
+    if (side <= 1) side = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
+    // iOS 16 的封面是网格图片；网格容器连圆角一起收拢到外框内 80%，避免缩略图越出玻璃圆角。
+    CALayer *gl = grid.layer;
+    gl.masksToBounds = YES;
+    gl.cornerRadius = side * 0.2237 / span;
+    CATransform3D target = CATransform3DMakeScale(span, span, 1);
+    if (!CATransform3DEqualToTransform(gl.transform, target)) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        gl.transform = target;
+        [CATransaction commit];
     }
 }
 %end
@@ -514,6 +554,8 @@ static void ITStartBackupTimer(void) {
         ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);
+        ITNativeScale = [NSClassFromString(@"SBIconListGridLayoutConfiguration") instancesRespondToSelector:@selector(setIconImageInfo:)];
+        ITUsesGridImageCover = NSClassFromString(@"_SBIconGridWrapperView") != nil;
         Class provider = NSClassFromString(@"SBHDefaultIconListLayoutProvider");
         if (prefs[@"folderX"] || prefs[@"folderY"] || prefs[@"folderPageSize"]) {
             if ([provider instancesRespondToSelector:@selector(configureFloatyFolderConfiguration:forScreenType:layoutOptions:)]) {
@@ -531,6 +573,7 @@ static void ITStartBackupTimer(void) {
             %init(ITFolderLayout);
         }
         if (grid.percent != 100) {
+            // 原生配置生效时不再叠加图层缩放；仍初始化整页/文件夹翻页校正与落点钩子。
             ITDockList = NSClassFromString(@"SBDockIconListView");
             ITRootList = NSClassFromString(@"SBRootIconListView");
             ITFolderList = NSClassFromString(@"SBFolderIconListView");
