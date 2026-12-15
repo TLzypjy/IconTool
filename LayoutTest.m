@@ -187,7 +187,11 @@ int main(void) { @autoreleasepool {
     NSDictionary *ghostState = @{@"iconLists":@[@[ghostWidget,@{@"bundleIdentifier":@"com.real.app"},@{@"listType":@"folder",@"iconLists":@[@[@{@"bundleIdentifier":@"com.folder.app"}]]}]]};
     assert([ghostState writeToFile:path atomically:YES]);
     NSSet *homeIDs = [LayoutTest homeScreenBundleIDs];
-    assert([homeIDs containsObject:@"com.real.app"] && [homeIDs containsObject:@"com.folder.app"] && ![homeIDs containsObject:@"com.ghost.host"]);
+    assert([homeIDs containsObject:@"com.real.app"] && [homeIDs containsObject:@"com.folder.app"] && ![homeIDs containsObject:@"com.ghost.host"] && ![homeIDs containsObject:@"dock.app"]);
+    NSDictionary *dockState = @{@"iconLists":@[@[@"page.app"]],@"buttonBar":@[@"dock.app"]};
+    assert([dockState writeToFile:path atomically:YES]);
+    NSSet *selectable = [LayoutTest homeScreenBundleIDs];
+    assert([selectable containsObject:@"page.app"] && ![selectable containsObject:@"dock.app"]);
     folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"测试",@"apps":@[@"com.real.app",@"com.ghost.host"]}] mutableCopy];
     assert([@{@"folders":folders} writeToFile:prefs atomically:YES]);
     assert([LayoutTest syncFoldersToIconState]);

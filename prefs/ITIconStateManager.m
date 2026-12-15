@@ -235,8 +235,8 @@ static NSDictionary *ITLastSync;
     NSArray *pages = state[@"iconLists"];
     if (![pages isKindOfClass:NSArray.class] || !pages.count) return nil;
     NSMutableSet *out = [NSMutableSet set];
+    // 仅收集桌面页及文件夹内应用；Dock 栏(buttonBar)应用不进入可选清单。
     for (NSArray *page in pages) [self collectHomeIDsFromList:page into:out];
-    if ([state[@"buttonBar"] isKindOfClass:NSArray.class]) [self collectHomeIDsFromList:state[@"buttonBar"] into:out];
     return out;
 }
 
