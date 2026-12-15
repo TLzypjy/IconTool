@@ -183,4 +183,17 @@ int main(void) { @autoreleasepool {
     assert([LayoutTest commitScatter:scatter] && ![[LayoutTest scatterPlan][@"count"] intValue]);
     assert(![NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"IconState.icontool-backup.plist"]]);
     NSLog(@"PASS scatter order, paging, Dock, stale preview and no automatic backup");
+    NSDictionary *ghostWidget = @{@"gridSize":@"large",@"widgetIdentifier":@"w.host",@"bundleIdentifier":@"com.ghost.host"};
+    NSDictionary *ghostState = @{@"iconLists":@[@[ghostWidget,@{@"bundleIdentifier":@"com.real.app"},@{@"listType":@"folder",@"iconLists":@[@[@{@"bundleIdentifier":@"com.folder.app"}]]}]]};
+    assert([ghostState writeToFile:path atomically:YES]);
+    NSSet *ids = [LayoutTest homeScreenBundleIDs];
+    assert([ids containsObject:@"com.real.app"] && [ids containsObject:@"com.folder.app"] && ![ids containsObject:@"com.ghost.host"]);
+    folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"测试",@"apps":@[@"com.real.app",@"com.ghost.host"]}] mutableCopy];
+    assert([@{@"folders":folders} writeToFile:prefs atomically:YES]);
+    assert([LayoutTest syncFoldersToIconState]);
+    NSArray *cleaned = [NSDictionary dictionaryWithContentsOfFile:prefs][@"folders"];
+    assert([cleaned[0][@"apps"] isEqual:@[@"com.real.app"]]);
+    NSDictionary *written = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0];
+    for (NSDictionary *x in written) if (x[@"iconLists"]) assert([x[@"iconLists"][0][0][@"bundleIdentifier"] isEqual:@"com.real.app"]);
+    NSLog(@"PASS real icon traversal excludes widget hosts and cleans stale selections");
 } return 0; }

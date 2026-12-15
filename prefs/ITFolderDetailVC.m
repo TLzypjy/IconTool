@@ -37,78 +37,9 @@
 
 #pragma mark - 桌面图标清单(iconState) — 唯一权威数据源
 
-// bundleID 判据: 含 "." 且不含空格(排除 displayName/listType 这类字符串)
-- (BOOL)looksLikeBundleID:(NSString *)s {
-    if (![s isKindOfClass:[NSString class]] || !s.length) return NO;
-    if ([s rangeOfString:@" "].location != NSNotFound) return NO;
-    return [s rangeOfString:@"."].location != NSNotFound;
-}
-
-// 通用递归: 遍历 iconState 所有层级,收集形如 bundleID 的字符串。
-// iconState 结构随版本变化(iconLists/buttonBar/list/expectedIconLists 等),不依赖具体键名。
-- (void)collectBundleIDsFrom:(id)node into:(NSMutableSet *)set {
-    if ([node isKindOfClass:[NSString class]]) {
-        if ([self looksLikeBundleID:node]) [set addObject:node];
-    } else if ([node isKindOfClass:[NSArray class]]) {
-        for (id item in (NSArray *)node) [self collectBundleIDsFrom:item into:set];
-    } else if ([node isKindOfClass:[NSDictionary class]]) {
-        for (id val in ((NSDictionary *)node).allValues) {
-            [self collectBundleIDsFrom:val into:set];
-        }
-    }
-}
-
-// 读桌面图标清单。大小写不敏感扫描目录,兼容 IconState/iconState 各种写法。读不到返回 nil。
+// 与写入校验共用同一套真实图标位遍历：排除小组件宿主，包含文件夹及 Dock 内应用。
 - (NSSet *)homeScreenBundleIDs {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    // 每个候选: @{@"path":路径, @"state":字典}。手机主屏 App 数量远多于车机/手表,取最多的即主屏。
-    NSMutableArray *candidates = [NSMutableArray array];
-    NSArray *exclude = @[@"cardisplay", @"carplay", @"watch", @"bridge"];  // 非主屏变体
-
-    // 1) SpringBoard 目录下所有含 iconstate 的 plist,排除车机/手表变体
-    NSArray *dirs = @[
-        @"/var/mobile/Library/SpringBoard",
-        @"/private/var/mobile/Library/SpringBoard"
-    ];
-    for (NSString *dir in dirs) {
-        NSArray *files = [fm contentsOfDirectoryAtPath:dir error:nil];
-        for (NSString *file in files) {
-            NSString *lower = [file lowercaseString];
-            if (![lower isEqualToString:@"iconstate.plist"]) continue;
-            BOOL skip = NO;
-            for (NSString *e in exclude) {
-                if ([lower rangeOfString:e].location != NSNotFound) { skip = YES; break; }
-            }
-            if (skip) continue;
-            NSString *full = [dir stringByAppendingPathComponent:file];
-            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:full];
-            if (d) [candidates addObject:@{ @"path": full, @"state": d }];
-        }
-    }
-
-    if (candidates.count) {
-        NSMutableSet *live = [NSMutableSet set];
-        [self collectBundleIDsFrom:candidates.firstObject[@"state"] into:live];
-        return live;
-    }
-    // 2) com.apple.springboard.plist 里的 iconState 键(键名忽略大小写)
-    NSDictionary *sb = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
-    for (NSString *key in sb) {
-        if ([[key lowercaseString] isEqualToString:@"iconstate"] &&
-            [sb[key] isKindOfClass:[NSDictionary class]]) {
-            [candidates addObject:@{ @"path": key, @"state": sb[key] }];
-        }
-    }
-
-    // 3) 解析所有候选,取 bundleID 最多的(主屏)
-    NSSet *best = nil;
-    for (NSDictionary *c in candidates) {
-        NSMutableSet *s = [NSMutableSet set];
-        [self collectBundleIDsFrom:c[@"state"] into:s];
-        if (!best || s.count > best.count) best = s;
-    }
-
-    return best.count ? best : nil;
+    return [ITIconStateManager homeScreenBundleIDs];
 }
 
 #pragma mark - 枚举应用 + 名称(iOS 16 用 localizedNameForContext:)

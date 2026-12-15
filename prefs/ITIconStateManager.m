@@ -215,6 +215,31 @@ static NSDictionary *ITLastSync;
     }
 }
 
+// 只枚举真实图标位：跳过小组件（其 bundleIdentifier 指向宿主 App，不是桌面图标），
+// 并下钻真实文件夹内部。可选应用清单和写入校验必须共用同一套口径。
++ (void)collectHomeIDsFromList:(NSArray *)list into:(NSMutableSet *)out {
+    if (![list isKindOfClass:NSArray.class]) return;
+    for (id item in list) {
+        if ([self isFolderEntry:item]) {
+            if ([item[@"iconLists"] isKindOfClass:NSArray.class]) for (NSArray *page in item[@"iconLists"]) [self collectHomeIDsFromList:page into:out];
+            continue;
+        }
+        if ([item isKindOfClass:NSDictionary.class] && (item[@"gridSize"] || item[@"widgetIdentifier"] || item[@"elementType"])) continue;
+        NSString *bid = [self bundleIDOfEntry:item];
+        if (bid.length && [bid rangeOfString:@"."].location != NSNotFound && [bid rangeOfString:@" "].location == NSNotFound) [out addObject:bid];
+    }
+}
+
++ (NSSet *)homeScreenBundleIDs {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    NSArray *pages = state[@"iconLists"];
+    if (![pages isKindOfClass:NSArray.class] || !pages.count) return nil;
+    NSMutableSet *out = [NSMutableSet set];
+    for (NSArray *page in pages) [self collectHomeIDsFromList:page into:out];
+    if ([state[@"buttonBar"] isKindOfClass:NSArray.class]) [self collectHomeIDsFromList:state[@"buttonBar"] into:out];
+    return out;
+}
+
 #pragma mark - 文件夹条目构造
 
 + (NSDictionary *)folderTemplateInState:(NSDictionary *)state {
@@ -455,24 +480,47 @@ static NSDictionary *ITLastSync;
     [self collectEntryMap:clean into:entryMap];
 
     // 面板数据:所有被选中的 app。
-    NSArray *folders = plan ?: [ITPrefsManager folders];
+    NSArray *rawFolders = plan ?: [ITPrefsManager folders];
     NSMutableSet *allSelected = [NSMutableSet set];
-    NSMutableSet *ourNames = [NSMutableSet set];
-    for (NSDictionary *f in folders) {
+    for (NSDictionary *f in rawFolders) {
         NSArray *apps = [f objectForKey:@"apps"];
         if ([apps isKindOfClass:[NSArray class]]) [allSelected addObjectsFromArray:apps];
-        NSString *n = [f objectForKey:@"name"];
-        if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
     }
-    NSDictionary *settings = [ITPrefsManager readPrefs];
-    NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:settings[@"managedIDs"] ?: @[]];
-    for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
     NSCountedSet *sources = [self scanState:state selected:allSelected detach:NO];
-    if (!sources || sources.count != allSelected.count) {
-        diag[@"error"] = sources ? @"APP_NOT_ON_DESKTOP" : @"UNKNOWN_CONTAINER";
+    if (!sources) {
+        diag[@"error"] = @"UNKNOWN_CONTAINER";
         ITLastSync = [diag copy];
         return NO;
     }
+    // 清理旧版清单误列的小组件宿主等“不在桌面上的已选应用”。只剔除不存在于真实图标位的项，
+    // 其余应用照常写入；写入成功后同步清理插件草稿，避免再次报 APP_NOT_ON_DESKTOP。
+    NSMutableArray *folders = [NSMutableArray array];
+    NSMutableOrderedSet *missing = [NSMutableOrderedSet orderedSet];
+    NSMutableSet *ourNames = [NSMutableSet set];
+    NSMutableSet *allSelectedValid = [NSMutableSet set];
+    NSMutableDictionary *expectedApps = [NSMutableDictionary dictionary];
+    for (NSDictionary *f in rawFolders) {
+        NSMutableDictionary *clean = [f mutableCopy];
+        NSMutableArray *valid = [NSMutableArray array];
+        NSArray *apps = [f objectForKey:@"apps"];
+        if ([apps isKindOfClass:NSArray.class]) for (NSString *bid in apps) {
+            if ([bid isKindOfClass:NSString.class] && [sources countForObject:bid] > 0) {
+                if (![valid containsObject:bid]) [valid addObject:bid];
+            } else if ([bid isKindOfClass:NSString.class] && bid.length && ![missing containsObject:bid]) [missing addObject:bid];
+        }
+        clean[@"apps"] = valid;
+        [folders addObject:clean];
+        [allSelectedValid addObjectsFromArray:valid];
+        NSString *fid = f[@"id"];
+        if ([fid isKindOfClass:NSString.class]) expectedApps[fid] = valid;
+        NSString *n = [f objectForKey:@"name"];
+        if ([n isKindOfClass:[NSString class]] && n.length) [ourNames addObject:n];
+    }
+    allSelected = allSelectedValid;
+    if (missing.count) diag[@"skippedMissing"] = missing.array;
+    NSDictionary *settings = [ITPrefsManager readPrefs];
+    NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:settings[@"managedIDs"] ?: @[]];
+    for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
     // 整理时只移动实际入选的应用，原文件夹中未参与的条目保留。
     NSUInteger stripped = expected ? 0 : [self stripFoldersWithIDs:managed fromPages:pages];
     NSCountedSet *moved = [self scanState:state selected:allSelected detach:YES];
@@ -527,7 +575,7 @@ static NSDictionary *ITLastSync;
         for (NSArray *list in entry[@"iconLists"]) {
             for (id icon in list) [actual addObject:[self bundleIDOfEntry:icon] ?: @""];
         }
-        if ([identifiers containsObject:fid] || ![actual isEqual:(plan ? plan[identifiers.count][@"apps"] : [ITPrefsManager appsInFolderWithID:fid])] ||
+        if ([identifiers containsObject:fid] || ![actual isEqual:(plan ? plan[identifiers.count][@"apps"] : (expectedApps[fid] ?: @[]))] ||
             [seenApps intersectsSet:[NSSet setWithArray:actual]]) {
             diag[@"error"] = @"FOLDER_MEMBERSHIP_CONFLICT";
             ITLastSync = [diag copy];
@@ -600,6 +648,15 @@ static NSDictionary *ITLastSync;
         }
     } else if (out) {
         diag[@"error"] = @"LAYOUT_CHANGED";
+    }
+    if (ok && !plan && missing.count) {
+        // 写回已剔除不存在图标的选择，避免下次仍被旧草稿卡住。
+        NSDictionary *oldPrefs = [NSDictionary dictionaryWithContentsOfFile:[self syncPrefsPath]];
+        if ([oldPrefs[@"folders"] isKindOfClass:NSArray.class]) {
+            NSMutableDictionary *cleanPrefs = [oldPrefs mutableCopy];
+            cleanPrefs[@"folders"] = folders;
+            if (![cleanPrefs writeToFile:[self syncPrefsPath] atomically:YES]) diag[@"cleanupWarning"] = @"配置清理写入失败";
+        }
     }
     if (ok && !plan) {
         // 记下写过的名字,下次同步才能把改名/删除后残留的文件夹从桌面摘掉。

@@ -20,6 +20,7 @@
 + (NSString *)pullDesktop:(NSInteger)mode;
 + (NSDictionary *)organizationPlan:(NSUInteger)count labels:(NSDictionary *)labels;
 + (NSString *)commitPlan:(NSDictionary *)plan;
++ (NSSet *)homeScreenBundleIDs;
 + (NSDictionary *)scatterPlan;
 + (NSString *)commitScatter:(NSDictionary *)plan;
 + (BOOL)restartDesktop;
