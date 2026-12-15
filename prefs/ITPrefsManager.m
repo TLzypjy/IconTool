@@ -65,8 +65,17 @@ static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.ishii.
     NSMutableDictionary *prefs = [self readPrefs];
     // 记住尚未应用的删除操作；只在用户点应用时一次性写桌面。
     NSMutableSet *managed = [NSMutableSet setWithArray:prefs[@"managedIDs"] ?: @[]];
-    for (NSDictionary *folder in prefs[@"folders"]) [managed addObject:folder[@"id"]];
+    NSMutableOrderedSet *pending = [NSMutableOrderedSet orderedSetWithArray:prefs[@"pendingRemovals"] ?: @[]];
+    NSMutableSet *keep = [NSMutableSet set];
+    for (NSDictionary *folder in folders) if ([folder[@"id"] isKindOfClass:NSString.class]) [keep addObject:folder[@"id"]];
+    for (NSDictionary *folder in prefs[@"folders"]) {
+        NSString *fid = folder[@"id"];
+        if (![fid isKindOfClass:NSString.class] || !fid.length) continue;
+        [managed addObject:fid];
+        if (![keep containsObject:fid]) [pending addObject:fid];
+    }
     prefs[@"managedIDs"] = managed.allObjects;
+    if (pending.count) prefs[@"pendingRemovals"] = pending.array;
     [prefs setObject:folders forKey:@"folders"];
     [self writePrefs:prefs];
 }

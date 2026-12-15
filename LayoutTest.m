@@ -8,7 +8,13 @@ static NSInteger pageSize;
 static NSDictionary *gridPrefs;
 @implementation ITPrefsManager (LayoutTest)
 + (NSArray *)folders { return folders; }
-+ (NSMutableDictionary *)readPrefs { return [(gridPrefs ?: @{@"folderPageSize":@(pageSize)}) mutableCopy]; }
++ (NSMutableDictionary *)readPrefs {
+    NSMutableDictionary *d = [(gridPrefs ?: @{@"folderPageSize":@(pageSize)}) mutableCopy];
+    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:@"prefs.plist"]];
+    if (disk[@"managedIDs"]) d[@"managedIDs"] = disk[@"managedIDs"];
+    if (disk[@"pendingRemovals"]) d[@"pendingRemovals"] = disk[@"pendingRemovals"];
+    return d;
+}
 + (NSArray *)appsInFolderWithID:(NSString *)fid {
     for (NSDictionary *f in folders) if ([f[@"id"] isEqual:fid]) return f[@"apps"];
     return nil;
@@ -204,4 +210,27 @@ int main(void) { @autoreleasepool {
             for (NSArray *part in x[@"iconLists"]) for (NSDictionary *app in part) if (app[@"bundleIdentifier"]) [placed addObject:app[@"bundleIdentifier"]];
     assert([placed containsObject:@"com.real.app"] && [placed containsObject:@"com.folder.app"] && ![placed containsObject:@"com.ghost.host"]);
     NSLog(@"PASS real icon traversal excludes widget hosts and cleans stale selections");
+    NSString *delA = NSUUID.UUID.UUIDString, *delB = NSUUID.UUID.UUIDString;
+    folders = [@[@{@"id":delA,@"name":@"保留",@"apps":@[@"com.a.app"]},@{@"id":delB,@"name":@"删除",@"apps":@[@"com.b.app",@"com.c.app"]}] mutableCopy];
+    NSDictionary *delState = @{@"iconLists":@[@[@"com.a.app",@"com.b.app",@"com.c.app"]],@"listUniqueIdentifiers":@[@"home"]};
+    assert([delState writeToFile:path atomically:YES]);
+    assert([@{@"folders":folders,@"managedIDs":@[delA,delB]} writeToFile:prefs atomically:YES]);
+    assert([LayoutTest syncFoldersToIconState]);
+    NSDictionary *delBase = @{@"folders":folders,@"managedIDs":@[delA,delB],@"desktopBaseline":@{delA:folders[0],delB:folders[1]}};
+    assert([delBase writeToFile:prefs atomically:YES]);
+    folders = [@[folders[0]] mutableCopy];
+    NSDictionary *afterDel = @{@"folders":folders,@"managedIDs":@[delA,delB],@"pendingRemovals":@[delB],@"desktopBaseline":@{delA:folders[0],delB:@{@"id":delB,@"name":@"改名了",@"apps":@[@"com.c.app"]}}};
+    assert([afterDel writeToFile:prefs atomically:YES]);
+    assert(![LayoutTest pullDesktop:0]);
+    assert([LayoutTest syncFoldersToIconState]);
+    NSDictionary *delOut = [NSDictionary dictionaryWithContentsOfFile:path];
+    int remainingFolders = 0;
+    NSMutableSet *loose = [NSMutableSet set];
+    for (NSArray *p in delOut[@"iconLists"]) for (id x in p) {
+        if ([x isKindOfClass:NSDictionary.class] && x[@"iconLists"]) { remainingFolders++; assert(![x[@"uniqueIdentifier"] isEqual:delB]); continue; }
+        if ([x isKindOfClass:NSString.class]) [loose addObject:x];
+    }
+    assert(remainingFolders==1 && [loose containsObject:@"com.b.app"] && [loose containsObject:@"com.c.app"]);
+    assert(![[NSDictionary dictionaryWithContentsOfFile:prefs] objectForKey:@"pendingRemovals"]);
+    NSLog(@"PASS deleted folder strips from desktop and spreads its icons even after desktop drift");
 } return 0; }

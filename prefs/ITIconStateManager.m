@@ -374,10 +374,16 @@ static NSDictionary *ITLastSync;
     if (!live) return @"桌面布局暂不可读，请稍后重试";
     NSMutableArray *merged = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
+    NSArray *pendingList = [old[@"pendingRemovals"] isKindOfClass:NSArray.class] ? old[@"pendingRemovals"] : @[];
+    NSSet *pendingRemovals = [NSSet setWithArray:pendingList];
     BOOL conflict = NO;
     for (NSString *key in keys) {
         NSDictionary *p = local[key], *d = live[key], *b = base[key];
         NSDictionary *pick = p;
+        if (!p && [pendingRemovals containsObject:key]) {
+            // 设置里已删除的文件夹：即使桌面侧内容与基线有差异也以删除为准，应用时拆除并摊回图标。
+            continue;
+        }
         if (!base) {
             // 旧版没有同步基线，首次差异须确认。缺失的条目可能是新建草稿。
             if (d && ![d isEqual:p]) conflict = YES;
@@ -520,6 +526,7 @@ static NSDictionary *ITLastSync;
     if (missing.count) diag[@"skippedMissing"] = missing.array;
     NSDictionary *settings = [ITPrefsManager readPrefs];
     NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:settings[@"managedIDs"] ?: @[]];
+    if (!plan && [settings[@"pendingRemovals"] isKindOfClass:NSArray.class]) [managed addObjectsFromArray:settings[@"pendingRemovals"]];
     for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
     // 整理时只移动实际入选的应用，原文件夹中未参与的条目保留。
     NSUInteger stripped = expected ? 0 : [self stripFoldersWithIDs:managed fromPages:pages];
@@ -649,13 +656,16 @@ static NSDictionary *ITLastSync;
     } else if (out) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
-    if (ok && !plan && missing.count) {
-        // 写回已剔除不存在图标的选择，避免下次仍被旧草稿卡住。
+    if (ok && !plan) {
+        // 写回清理后的草稿选择，并清空已执行的待移除记录。
         NSDictionary *oldPrefs = [NSDictionary dictionaryWithContentsOfFile:[self syncPrefsPath]];
         if ([oldPrefs[@"folders"] isKindOfClass:NSArray.class]) {
             NSMutableDictionary *cleanPrefs = [oldPrefs mutableCopy];
-            cleanPrefs[@"folders"] = folders;
-            if (![cleanPrefs writeToFile:[self syncPrefsPath] atomically:YES]) diag[@"cleanupWarning"] = @"配置清理写入失败";
+            if (missing.count) cleanPrefs[@"folders"] = folders;
+            if (oldPrefs[@"pendingRemovals"]) [cleanPrefs removeObjectForKey:@"pendingRemovals"];
+            if (missing.count || oldPrefs[@"pendingRemovals"]) {
+                if (![cleanPrefs writeToFile:[self syncPrefsPath] atomically:YES]) diag[@"cleanupWarning"] = @"配置清理写入失败";
+            }
         }
     }
     if (ok && !plan) {
