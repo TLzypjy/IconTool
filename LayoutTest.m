@@ -193,7 +193,10 @@ int main(void) { @autoreleasepool {
     assert([LayoutTest syncFoldersToIconState]);
     NSArray *cleaned = [NSDictionary dictionaryWithContentsOfFile:prefs][@"folders"];
     assert([cleaned[0][@"apps"] isEqual:@[@"com.real.app"]]);
-    NSDictionary *written = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0];
-    for (NSDictionary *x in written) if (x[@"iconLists"]) assert([x[@"iconLists"][0][0][@"bundleIdentifier"] isEqual:@"com.real.app"]);
+    NSMutableSet *placed = [NSMutableSet set];
+    for (NSDictionary *page in [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"])
+        for (NSDictionary *x in page) if (x[@"iconLists"])
+            for (NSArray *part in x[@"iconLists"]) for (NSDictionary *app in part) if (app[@"bundleIdentifier"]) [placed addObject:app[@"bundleIdentifier"]];
+    assert([placed containsObject:@"com.real.app"] && [placed containsObject:@"com.folder.app"] && ![placed containsObject:@"com.ghost.host"]);
     NSLog(@"PASS real icon traversal excludes widget hosts and cleans stale selections");
 } return 0; }
