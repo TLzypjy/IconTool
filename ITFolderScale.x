@@ -431,9 +431,21 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
 }
 // 仅改动画查询的中心坐标，不改变缩略图尺寸；嵌套查询只计算一次。
 @interface SBFolderIconImageView : UIView @end
+// 开合动画期间文件夹图标可能被临时放进过渡容器，此刻 location 或根列表祖先会读不到；
+// 这里只排除 Dock 文件夹，其余文件夹图标都按预览布局收拢落点。
+static BOOL ITZoomLandingTarget(UIView *view) {
+    for (UIView *v = view; v; v = v.superview) {
+        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) return NO;
+        if ([v isKindOfClass:ITIconClass]) {
+            NSString *loc = [v respondsToSelector:@selector(location)] ? ((SBIconView *)v).location : nil;
+            if ([loc isKindOfClass:NSString.class] && [loc containsString:@"Dock"]) return NO;
+        }
+    }
+    return YES;
+}
 static CGRect ITLanding(UIView *view, CGRect frame) {
     CGRect bounds = view.bounds;
-    if (!ITDesktopPreview(view) || CGRectIsEmpty(frame) || !CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) return frame;
+    if (!ITZoomLandingTarget(view) || CGRectIsEmpty(frame)) return frame;
     const CGFloat span = 1 - 2 * ITPreviewInset;
     // ITPreview 把格心收拢到 span，并把缩略图尺寸缩到 MIN(ITScale, span)；
     // 关闭落点必须使用完全相同的位置系数和尺寸，末帧才不会突然缩一下。
@@ -469,6 +481,24 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
 %group ITMiniPath
 %hook SBFolderIconImageView
 - (CGRect)frameForMiniIconAtIndexPath:(id)path {
+    if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
+    ITReadingMiniFrame = YES;
+    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @finally { ITReadingMiniFrame = NO; }
+}
+%end
+%end
+// 动画器实际是在文件夹图标 SBIconView 上查询小图标落点（内部再转给封面视图）；
+// 只挂封面视图时，部分系统版本内部不走被钩的方法，落点修正就不会生效。
+%group ITMiniIconView
+%hook SBIconView
+- (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
+    if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
+    ITReadingMiniFrame = YES;
+    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @finally { ITReadingMiniFrame = NO; }
+}
+- (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
     @try { CGRect frame = %orig; return ITLanding(self, frame); }
@@ -513,20 +543,29 @@ static BOOL ITGlassFolderList(UIView *view) {
 %end
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
-// 关闭文件夹时系统会把实时打开的文件夹缩放视图（_crossfadeScalingView）叠在文件夹图标上，
-// 按 visibleBounds 铺满整个封面并与静态预览图交叉淡入淡出。ITPreview 已把静态预览图的内容
-// 收拢到 span（80%），实时视图仍按 100% 铺满，两者尺寸不一致，交叉淡入淡出时就会看到
-// 封面里的图标在关闭完成后缩一下。这里给实时交叉淡入视图乘上同一 span，让两者逐帧同位同大。
-static char ITCrossAppliedKey;
-static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host) {
+// 开合文件夹时系统会把实时文件夹内容视图（_crossfadeScalingView）叠在文件夹图标上并与
+// 静态封面预览图交叉淡入淡出。ITPreview 把静态预览图内容收拢到 span（80%），实时视图
+// 原样按 100% 铺满，直接交叉淡入就会看到图标突然缩一下。这里让实时视图缩放随系统的
+// crossfade fraction 连续变化：关闭时从 100% 收到 80%，完成瞬间与静态预览贴合；
+// 打开时从 80% 长回 100%，动画结束返回真实文件夹视图时完全一致，不再在收尾时跳一下。
+static char ITCrossAppliedKey, ITCrossBaseKey;
+static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fraction) {
     if (!ITDesktopPreview(host)) return;
     UIView *scaling = nil;
     @try { scaling = [host valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     if (![scaling isKindOfClass:UIView.class]) return;
-    NSValue *applied = objc_getAssociatedObject(scaling, &ITCrossAppliedKey);
-    if (applied && CGAffineTransformEqualToTransform(scaling.transform, applied.CGAffineTransformValue)) return;
+    NSValue *baseVal = objc_getAssociatedObject(scaling, &ITCrossBaseKey);
+    if (!baseVal) {
+        baseVal = [NSValue valueWithCGAffineTransform:scaling.transform];
+        objc_setAssociatedObject(scaling, &ITCrossBaseKey, baseVal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     const CGFloat span = 1 - 2 * ITPreviewInset;
-    CGAffineTransform target = CGAffineTransformScale(scaling.transform, span, span);
+    CGFloat a = MAX(0.0, MIN(1.0, fraction));
+    CGFloat factor = span + (1 - span) * a;
+    CGAffineTransform target = CGAffineTransformScale(baseVal.CGAffineTransformValue, factor, factor);
+    NSValue *applied = objc_getAssociatedObject(scaling, &ITCrossAppliedKey);
+    if (applied && CGAffineTransformEqualToTransform(target, applied.CGAffineTransformValue) &&
+        CGAffineTransformEqualToTransform(scaling.transform, target)) return;
     objc_setAssociatedObject(scaling, &ITCrossAppliedKey, [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     scaling.transform = target;
@@ -536,21 +575,23 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host) {
 %hook SBFolderIconImageView
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)folder allowFolderInteraction:(BOOL)allow {
     %orig;
-    ITMatchCrossfadeToPreview(self);
+    ITMatchCrossfadeToPreview(self, 0.0);
 }
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
-    ITMatchCrossfadeToPreview(self);
+    ITMatchCrossfadeToPreview(self, fraction);
 }
 - (void)cleanupAfterFloatyFolderCrossfade {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     %orig;
-    if (scaling) objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (scaling) {
+        objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 %end
 %end
-
 #import "prefs/ITSnapshots.h"
 static dispatch_source_t ITBackupTimer;
 static void ITStartBackupTimer(void) {
@@ -634,6 +675,9 @@ static void ITStartBackupTimer(void) {
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
                     %init(ITMiniPath);
                 }
+            }
+            if (ITIconClass && [ITIconClass instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
+                %init(ITMiniIconView);
             }
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
                 %init(ITMiniGrid);

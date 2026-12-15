@@ -242,4 +242,5 @@ int main(void) { @autoreleasepool {
     assert(scaleSrc.length && [scaleSrc rangeOfString:@"[source numberOfColumns]"].location != NSNotFound && [scaleSrc rangeOfString:@"[source numberOfRows]"].location != NSNotFound);
     assert([scaleSrc rangeOfString:@"layer.transform = target"].location != NSNotFound && [scaleSrc rangeOfString:@"ITZoomFresh"].location != NSNotFound && [scaleSrc rangeOfString:@"rectAtIndex:inLayout:maxCount:"].location != NSNotFound);
     assert([scaleSrc rangeOfString:@"ITMatchCrossfadeToPreview"].location != NSNotFound && [scaleSrc rangeOfString:@"prepareToCrossfadeWithFloatyFolderView"].location != NSNotFound);
+    assert([scaleSrc rangeOfString:@"ITMiniIconView"].location != NSNotFound && [scaleSrc rangeOfString:@"ITZoomLandingTarget"].location != NSNotFound);
 } return 0; }
