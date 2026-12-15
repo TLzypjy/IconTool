@@ -293,12 +293,13 @@ static void ITApplyLayerScale(SBIconView *view) {
     layer.transform = target;
     [CATransaction commit];
 }
-// SystemBox（com.wkk.systembox）的「图标阴影」会把独立的 CALayer 通过 SBIconView.shadowLayer
-// 插到图标视图最底层；它按原始图标尺寸绘制，不跟布局 iconImageInfo 缩放，因此图标缩小后
-// 会露出一圈大阴影边。这里只缩放它的图层，不改它的开关和参数，离开文件夹后恢复。
+// SystemBox（com.wkk.systembox）的「图标阴影」把独立 CALayer 通过 SBIconView.shadowLayer
+// 插在图标视图 layer 最底层。SystemBox 生成阴影时会按 iconImageFrame.width / 60 自行
+// 缩放阴影图层；IconTool 原生缩放 iconImageInfo 后这个宽度可能跟着变，再叠加一层固定倍率
+// 在放大时就会双重放大。这里按「最终阴影倍率恒等于 ITScale」计算补偿倍率，0.5–1.5 档都对齐。
 static char ITSharedShadowBaseKey, ITSharedShadowAppliedKey;
 static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
-    if (!ITNativeScale || ITScale == 1.0) return;
+    if (!ITNativeScale) return;
     SEL sel = NSSelectorFromString(@"shadowLayer");
     if (![view respondsToSelector:sel]) return;
     id obj = ((id (*)(id, SEL))objc_msgSend)(view, sel);
@@ -310,7 +311,13 @@ static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
             base = [NSValue valueWithCATransform3D:shadow.transform];
             objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        CATransform3D target = CATransform3DScale(base.CATransform3DValue, ITScale, ITScale, 1);
+        CGFloat factor = ITScale;
+        SEL frameSel = NSSelectorFromString(@"iconImageFrame");
+        if ([view respondsToSelector:frameSel]) {
+            CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel);
+            if (frame.size.width > 1) factor = ITScale * 60.0 / frame.size.width;
+        }
+        CATransform3D target = CATransform3DScale(base.CATransform3DValue, factor, factor, 1);
         NSValue *applied = objc_getAssociatedObject(shadow, &ITSharedShadowAppliedKey);
         if (applied && CATransform3DEqualToTransform(shadow.transform, applied.CATransform3DValue)) return;
         objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
