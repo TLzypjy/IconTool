@@ -186,8 +186,8 @@ int main(void) { @autoreleasepool {
     NSDictionary *ghostWidget = @{@"gridSize":@"large",@"widgetIdentifier":@"w.host",@"bundleIdentifier":@"com.ghost.host"};
     NSDictionary *ghostState = @{@"iconLists":@[@[ghostWidget,@{@"bundleIdentifier":@"com.real.app"},@{@"listType":@"folder",@"iconLists":@[@[@{@"bundleIdentifier":@"com.folder.app"}]]}]]};
     assert([ghostState writeToFile:path atomically:YES]);
-    NSSet *ids = [LayoutTest homeScreenBundleIDs];
-    assert([ids containsObject:@"com.real.app"] && [ids containsObject:@"com.folder.app"] && ![ids containsObject:@"com.ghost.host"]);
+    NSSet *homeIDs = [LayoutTest homeScreenBundleIDs];
+    assert([homeIDs containsObject:@"com.real.app"] && [homeIDs containsObject:@"com.folder.app"] && ![homeIDs containsObject:@"com.ghost.host"]);
     folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"测试",@"apps":@[@"com.real.app",@"com.ghost.host"]}] mutableCopy];
     assert([@{@"folders":folders} writeToFile:prefs atomically:YES]);
     assert([LayoutTest syncFoldersToIconState]);
