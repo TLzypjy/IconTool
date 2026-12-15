@@ -390,7 +390,7 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     CGPoint bc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     // 关闭/展开动画的落点必须和封面预览一致：格心按 80% 收拢，尺寸同步缩到最终缩略图大小。
-    CGSize size = CGSizeMake(frame.size.width * MIN(ITScale, span), frame.size.height * MIN(ITScale, span));
+    CGSize size = CGSizeMake(frame.size.width * span, frame.size.height * span);
     center.x = bc.x + span * (center.x - bc.x);
     center.y = bc.y + span * (center.y - bc.y);
     return CGRectMake(center.x - size.width/2, center.y - size.height/2, size.width, size.height);
@@ -453,6 +453,34 @@ static BOOL ITGlassFolderList(UIView *view) {
 - (void)layoutSubviews {
     %orig;
     ITUpdatePreview(self);
+}
+%end
+%end
+// iOS 26 文件夹封面改用图层绘制小图标（usesLayersForMiniIcons），不再经过旧网格图片。
+// 页面网格容器铺满外框时 6×6 会溢出圆角：按 80% 收拢到玻璃内并裁成圆角。
+@interface SBFolderIconImageView : UIImageView
+- (BOOL)usesLayersForMiniIcons;
+- (void)setPageGridClipsToBounds:(BOOL)flag;
+- (void)setPageGridCornerRadius:(double)radius;
+@end
+%group ITFolderCover
+%hook SBFolderIconImageView
+- (void)layoutSubviews {
+    %orig;
+    UIView *grid = nil;
+    @try { grid = [self valueForKey:@"_pageGridContainer"]; } @catch (__unused NSException *e) {}
+    if (![grid isKindOfClass:UIView.class]) return;
+    if ([self respondsToSelector:@selector(setPageGridClipsToBounds:)]) [self setPageGridClipsToBounds:YES];
+    if ([self respondsToSelector:@selector(setPageGridCornerRadius:)]) [self setPageGridCornerRadius:MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.2237];
+    if ([self respondsToSelector:@selector(usesLayersForMiniIcons)] && [self usesLayersForMiniIcons]) {
+        const CGFloat span = 1 - 2 * ITPreviewInset;
+        CATransform3D target = CATransform3DMakeScale(span, span, 1);
+        if (!CATransform3DEqualToTransform(grid.layer.transform, target)) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            grid.layer.transform = target;
+            [CATransaction commit];
+        }
+    }
 }
 %end
 %end
@@ -526,14 +554,19 @@ static void ITStartBackupTimer(void) {
             if ([ITIconClass instancesRespondToSelector:@selector(setLocation:)]) {
                 %init(ITLocationScale);
             }
-            if (NSClassFromString(@"_SBIconGridWrapperView")) {
-                Class cover = NSClassFromString(@"SBFolderIconImageView");
+            Class cover = NSClassFromString(@"SBFolderIconImageView");
+            if (cover) {
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndex:)]) {
                     %init(ITMiniFrame);
                 }
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
                     %init(ITMiniPath);
                 }
+                if ([cover instancesRespondToSelector:@selector(layoutSubviews)]) {
+                    %init(ITFolderCover);
+                }
+            }
+            if (NSClassFromString(@"_SBIconGridWrapperView")) {
                 %init(ITMiniGrid);
             }
             %init;
