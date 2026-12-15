@@ -293,8 +293,41 @@ static void ITApplyLayerScale(SBIconView *view) {
     layer.transform = target;
     [CATransaction commit];
 }
+// SystemBox（com.wkk.systembox）的「图标阴影」会把独立的 CALayer 通过 SBIconView.shadowLayer
+// 插到图标视图最底层；它按原始图标尺寸绘制，不跟布局 iconImageInfo 缩放，因此图标缩小后
+// 会露出一圈大阴影边。这里只缩放它的图层，不改它的开关和参数，离开文件夹后恢复。
+static char ITSharedShadowBaseKey, ITSharedShadowAppliedKey;
+static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
+    if (!ITNativeScale || ITScale == 1.0) return;
+    SEL sel = NSSelectorFromString(@"shadowLayer");
+    if (![view respondsToSelector:sel]) return;
+    id obj = ((id (*)(id, SEL))objc_msgSend)(view, sel);
+    if (![obj isKindOfClass:CALayer.class]) return;
+    CALayer *shadow = (CALayer *)obj;
+    NSValue *base = objc_getAssociatedObject(shadow, &ITSharedShadowBaseKey);
+    if (inside) {
+        if (!base) {
+            base = [NSValue valueWithCATransform3D:shadow.transform];
+            objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CATransform3D target = CATransform3DScale(base.CATransform3DValue, ITScale, ITScale, 1);
+        NSValue *applied = objc_getAssociatedObject(shadow, &ITSharedShadowAppliedKey);
+        if (applied && CATransform3DEqualToTransform(shadow.transform, applied.CATransform3DValue)) return;
+        objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        shadow.transform = target;
+        [CATransaction commit];
+    } else if (base) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        shadow.transform = base.CATransform3DValue;
+        [CATransaction commit];
+        objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 static void ITScaleContents(SBIconView *view, BOOL inside) {
     ITFolderChrome(view, inside);
+    ITScaleSharedShadow(view, inside);
     if (ITNativeScale) return;
     if (!inside) {
         ITRemoveLayerScale(view);
@@ -574,10 +607,7 @@ static void ITStartBackupTimer(void) {
         ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);
-        // iOS 16.1.1 上 iconImageInfo 只缩放系统绘制的图像；主题/遮罩插件额外挂载的
-        // 圆角框仍留在原尺寸。改用 SBIconView 整体 layer 缩放，让图标、主题遮罩和装饰同步缩小。
-        // 展开/关闭动画期仍走 sublayerTransform，避免抢系统外层动画 transform。
-        ITNativeScale = NO;
+        ITNativeScale = [NSClassFromString(@"SBIconListGridLayoutConfiguration") instancesRespondToSelector:@selector(setIconImageInfo:)];
         ITUsesGridImageCover = NSClassFromString(@"_SBIconGridWrapperView") != nil;
         Class provider = NSClassFromString(@"SBHDefaultIconListLayoutProvider");
         if (prefs[@"folderX"] || prefs[@"folderY"] || prefs[@"folderPageSize"]) {
