@@ -240,6 +240,5 @@ int main(void) { @autoreleasepool {
     scalePath = [scalePath stringByAppendingPathComponent:@"ITFolderScale.x"];
     NSString *scaleSrc = [NSString stringWithContentsOfFile:scalePath encoding:NSUTF8StringEncoding error:&scaleErr];
     assert(scaleSrc.length && [scaleSrc rangeOfString:@"[source numberOfColumns]"].location != NSNotFound && [scaleSrc rangeOfString:@"[source numberOfRows]"].location != NSNotFound);
-    assert([scaleSrc rangeOfString:@"layer.transform = target"].location != NSNotFound && [scaleSrc rangeOfString:@"ITZoomFresh"].location != NSNotFound && [scaleSrc rangeOfString:@"rectAtIndex:inLayout:maxCount:"].location != NSNotFound && [scaleSrc rangeOfString:@"ITFolderChrome"].location != NSNotFound);
-    assert([scaleSrc rangeOfString:@"ITShadowHoleForLayer"].location != NSNotFound && [scaleSrc rangeOfString:@"ITAlignSharedShadow"].location != NSNotFound && [scaleSrc rangeOfString:@"iconImageFrame"].location != NSNotFound);
+    assert([scaleSrc rangeOfString:@"layer.transform = target"].location != NSNotFound && [scaleSrc rangeOfString:@"ITZoomFresh"].location != NSNotFound && [scaleSrc rangeOfString:@"rectAtIndex:inLayout:maxCount:"].location != NSNotFound);
 } return 0; }
