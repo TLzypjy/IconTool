@@ -48,13 +48,13 @@ static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
     c.numberOfPortraitRows = grid.y;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = grid.x;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = grid.y;
-    ITScaleGridConfig(c);
 }
 %group ITGridOptions
 %hook SBHDefaultIconListLayoutProvider
 - (void)configureFloatyFolderConfiguration:(id)c forScreenType:(NSUInteger)t layoutOptions:(NSUInteger)o {
     %orig;
     ITConfigure(c);
+    ITScaleGridConfig(c);
 }
 %end
 %end
@@ -63,6 +63,7 @@ static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
 - (void)configureFloatyFolderConfiguration:(id)c forScreenType:(NSUInteger)t {
     %orig;
     ITConfigure(c);
+    ITScaleGridConfig(c);
 }
 %end
 %end
@@ -103,7 +104,6 @@ static char ITChecked;
     objc_setAssociatedObject(layout, &ITChecked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x != (NSUInteger)grid.x || y != (NSUInteger)grid.y) ITConfigure(c);
-    else ITScaleGridConfig(c);
     return layout;
 }
 %end
@@ -111,7 +111,7 @@ static char ITChecked;
 @interface SBIconView : UIView
 - (NSString *)location;
 @end
-static const CGFloat ITPreviewInset = 0.10;
+static const CGFloat ITPreviewInset = 0.16;
 static _Thread_local BOOL ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static BOOL ITDesktopPreview(UIView *wrapper);
@@ -202,6 +202,36 @@ static UIImage *ITPreview(UIImage *source) {
 // 静止在文件夹内时直接缩放整个 layer，让人工/系统图标底板与外圈一起缩小，不留透明边框。
 static char ITZoomOwner, ITZoomViews, ITZoomStamp, ITZoomTimer;
 static char ITContentBase, ITContentApplied, ITLayerBase, ITLayerApplied;
+static char ITShadowOpacityKey, ITShadowRadiusKey, ITShadowPathKey;
+// 文件夹内缩放后，图标视图外层的整块圆角阴影（其它布局插件/阴影选项挂上的）
+// 不会随内容缩小，会在小图标外形成一圈大底板。文件夹内临时关闭，离开后恢复。
+static void ITFolderChrome(SBIconView *view, BOOL inside) {
+    CALayer *layer = view.layer;
+    NSNumber *saved = objc_getAssociatedObject(view, &ITShadowOpacityKey);
+    if (inside && ITScale != 1.0) {
+        if (!saved) {
+            void *path = layer.shadowPath ? (void *)CFRetain(layer.shadowPath) : NULL;
+            objc_setAssociatedObject(view, &ITShadowOpacityKey, @(layer.shadowOpacity), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &ITShadowRadiusKey, @(layer.shadowRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &ITShadowPathKey, [NSValue valueWithPointer:path], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        layer.shadowOpacity = 0;
+        layer.shadowPath = nil;
+        [CATransaction commit];
+    } else if (saved) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        layer.shadowOpacity = saved.floatValue;
+        layer.shadowRadius = ((NSNumber *)objc_getAssociatedObject(view, &ITShadowRadiusKey)).floatValue;
+        CGPathRef path = (CGPathRef)[(NSValue *)objc_getAssociatedObject(view, &ITShadowPathKey) pointerValue];
+        layer.shadowPath = path;
+        [CATransaction commit];
+        objc_setAssociatedObject(view, &ITShadowOpacityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &ITShadowRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &ITShadowPathKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (path) CFRelease(path);
+    }
+}
 // 展开动画的清理回调在部分系统版本不会回调。只把标记后 0.8 秒内视为动画期，
 // 超时的关联标记自动失效并清掉，否则文件夹内图标会一直走旧的子层缩放。
 static BOOL ITZoomFresh(SBIconView *view) {
@@ -263,6 +293,7 @@ static void ITApplyLayerScale(SBIconView *view) {
     [CATransaction commit];
 }
 static void ITScaleContents(SBIconView *view, BOOL inside) {
+    ITFolderChrome(view, inside);
     if (ITNativeScale) return;
     if (!inside) {
         ITRemoveLayerScale(view);
@@ -422,10 +453,10 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
     CGRect bounds = view.bounds;
     if (!ITDesktopPreview(view) || CGRectIsEmpty(frame) || !CGRectContainsPoint(bounds, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) return frame;
     const CGFloat span = 1 - 2 * ITPreviewInset;
-    // iOS 16 封面是缩略图图片：ITPreview 内部已收拢一次 span，网格容器再整体收拢一次 span。
-    // iOS 26 图层封面只由容器收拢一次。落点的位置/尺寸必须与最终封面缩略图完全相同。
-    const CGFloat pos = ITUsesGridImageCover ? span * span : span;
-    const CGFloat sizeFactor = ITUsesGridImageCover ? span * MIN(ITScale, span) : span;
+    // ITPreview 把格心收拢到 span，并把缩略图尺寸缩到 MIN(ITScale, span)；
+    // 关闭落点必须使用完全相同的位置系数和尺寸，末帧才不会突然缩一下。
+    const CGFloat pos = span;
+    const CGFloat sizeFactor = ITUsesGridImageCover ? MIN(ITScale, span) : span;
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     CGPoint bc = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     CGSize size = CGSizeMake(frame.size.width * sizeFactor, frame.size.height * sizeFactor);
@@ -494,36 +525,8 @@ static BOOL ITGlassFolderList(UIView *view) {
 }
 %end
 %end
-// iOS 26 文件夹封面改用图层绘制小图标（usesLayersForMiniIcons），不再经过旧网格图片。
-// 页面网格容器铺满外框时 6×6 会溢出圆角：按 80% 收拢到玻璃内并裁成圆角。
-@interface SBFolderIconImageView (ITCover)
-- (BOOL)usesLayersForMiniIcons;
-- (void)setPageGridClipsToBounds:(BOOL)flag;
-- (void)setPageGridCornerRadius:(double)radius;
-@end
-%group ITFolderCover
-%hook SBFolderIconImageView
-- (void)layoutSubviews {
-    %orig;
-    UIView *grid = nil;
-    @try { grid = [self valueForKey:@"_pageGridContainer"]; } @catch (__unused NSException *e) {}
-    if (![grid isKindOfClass:UIView.class]) return;
-    const CGFloat span = 1 - 2 * ITPreviewInset;
-    CGFloat side = MIN(CGRectGetWidth(grid.bounds), CGRectGetHeight(grid.bounds));
-    if (side <= 1) side = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds));
-    // iOS 16 的封面是网格图片；网格容器连圆角一起收拢到外框内 80%，避免缩略图越出玻璃圆角。
-    CALayer *gl = grid.layer;
-    gl.masksToBounds = YES;
-    gl.cornerRadius = side * 0.2237 / span;
-    CATransform3D target = CATransform3DMakeScale(span, span, 1);
-    if (!CATransform3DEqualToTransform(gl.transform, target)) {
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        gl.transform = target;
-        [CATransaction commit];
-    }
-}
-%end
-%end
+// 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
+// 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
 
 #import "prefs/ITSnapshots.h"
 static dispatch_source_t ITBackupTimer;
@@ -604,9 +607,6 @@ static void ITStartBackupTimer(void) {
                 }
                 if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
                     %init(ITMiniPath);
-                }
-                if ([cover instancesRespondToSelector:@selector(layoutSubviews)]) {
-                    %init(ITFolderCover);
                 }
             }
             if (NSClassFromString(@"_SBIconGridWrapperView")) {
