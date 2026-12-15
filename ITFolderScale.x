@@ -311,16 +311,35 @@ static void ITScaleSharedShadow(SBIconView *view, BOOL inside) {
             base = [NSValue valueWithCATransform3D:shadow.transform];
             objc_setAssociatedObject(shadow, &ITSharedShadowBaseKey, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        CGFloat visibleW = 0;
+        SEL visSel = NSSelectorFromString(@"iconImageVisibleSize");
+        if ([view respondsToSelector:visSel]) {
+            CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(view, visSel);
+            visibleW = size.width;
+        }
+        if (visibleW <= 1) {
+            SEL frameSel = NSSelectorFromString(@"iconImageFrame");
+            if ([view respondsToSelector:frameSel]) {
+                visibleW = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel).size.width;
+            }
+        }
+        // 阴影素材按 60pt 图标绘制（样式图自带透明边距）。目标 bounds 宽度按
+        // 素材原始宽度 × 实际图标可见宽度 / 60，再除以系统当前已设 bounds，
+        // 得到补偿倍率；无论 SystemBox 是否按旧 frame 缩放或时序先后，最终阴影都对齐实际图标。
+        CGFloat curW = shadow.bounds.size.width;
         CGFloat factor = ITScale;
-        SEL frameSel = NSSelectorFromString(@"iconImageFrame");
-        if ([view respondsToSelector:frameSel]) {
-            CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(view, frameSel);
-            if (frame.size.width > 1) factor = ITScale * 60.0 / frame.size.width;
+        if (visibleW > 1 && curW > 1) {
+            CGFloat assetW = curW;
+            if (shadow.contents) {
+                size_t px = CGImageGetWidth((__bridge CGImageRef)shadow.contents);
+                CGFloat cs = shadow.contentsScale > 0 ? shadow.contentsScale : 3.0;
+                if (px > 0) assetW = px / cs;
+            }
+            CGFloat targetW = assetW * visibleW / 60.0;
+            factor = targetW / curW;
         }
         CATransform3D target = CATransform3DScale(base.CATransform3DValue, factor, factor, 1);
-        NSValue *applied = objc_getAssociatedObject(shadow, &ITSharedShadowAppliedKey);
-        if (applied && CATransform3DEqualToTransform(shadow.transform, applied.CATransform3DValue)) return;
-        objc_setAssociatedObject(shadow, &ITSharedShadowAppliedKey, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (CATransform3DEqualToTransform(shadow.transform, target)) return;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         shadow.transform = target;
         [CATransaction commit];
