@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 #import "ITGrid.h"
 static ITGrid grid;
@@ -95,6 +96,8 @@ static BOOL ITInFolder(SBIconView *v) {
 // 封面图是 SBIconGridImage 时按它自己的行列切分：布局改到 5×5 以上后，
 // 系统封面网格未必跟文件夹展开网格同尺寸，按展开网格切会把小图标切坏。
 @interface UIImage (ITGridImageMetrics)
+- (id)listLayout;
+- (NSUInteger)numberOfCells;
 - (NSUInteger)numberOfColumns;
 - (NSUInteger)numberOfRows;
 @end
@@ -108,23 +111,50 @@ static UIImage *ITPreview(UIImage *source) {
     if (!cols || !rows || cols > 16 || rows > 16) { cols = (NSUInteger)grid.x; rows = (NSUInteger)grid.y; }
     if (w < cols || h < rows || w > 1024 || h > 1024) return source;
     CGFloat s = source.scale;
+    // SBIconGridImage 的原生日格坐标包含真实留白和间距；直接均分整张画布会把
+    // 小图标挤到圆角外。没有该接口时退回均分。
+    id layout = metrics && [source respondsToSelector:@selector(listLayout)] ? [source listLayout] : nil;
+    NSUInteger cells = [source respondsToSelector:@selector(numberOfCells)] ? [source numberOfCells] : cols * rows;
+    SEL rectSel = NSSelectorFromString(@"rectAtIndex:inLayout:maxCount:");
+    Class gridClass = [source class];
+    BOOL nativeRects = layout && [gridClass respondsToSelector:rectSel];
+    CGRect (*rectFn)(id, SEL, NSUInteger, id, NSUInteger) = (void *)objc_msgSend;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = s; format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:source.size format:format];
+    const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
     __block BOOL valid = YES;
     UIImage *output = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
+        CGFloat cw = w * span / (s * cols), ch = h * span / (s * rows);
         for (NSInteger y = 0; y < (NSInteger)rows; y++) for (NSInteger x = 0; x < (NSInteger)cols; x++) {
-            CGFloat l = round((CGFloat)w*x/cols), r = round((CGFloat)w*(x+1)/cols);
-            CGFloat t = round((CGFloat)h*y/rows), b = round((CGFloat)h*(y+1)/rows);
-            CGImageRef part = CGImageCreateWithImageInRect(bitmap, CGRectMake(l,t,r-l,b-t));
-            if (!part) { valid = NO; return; }
-            // 源图仍按完整网格切分，只将目标格心向内收，避免二次缩小小图标。
-            const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
-            CGFloat cw = w * span / (s * cols), ch = h * span / (s * rows);
+            NSUInteger index = (NSUInteger)y * cols + (NSUInteger)x;
             CGRect cell = CGRectMake(w * inset / s + x*cw, h * inset / s + y*ch, cw, ch);
+            CGRect src = CGRectZero;
+            BOOL haveNative = nativeRects && index < cells;
+            if (haveNative) {
+                src = rectFn(gridClass, rectSel, index, layout, MAX(cells, (NSUInteger)1));
+                if (CGRectIsEmpty(src) || CGRectIsNull(src) || src.size.width <= 0 || src.size.height <= 0 ||
+                    src.origin.x < -0.5 || src.origin.y < -0.5 || CGRectGetMaxX(src) > w/s + 0.5 || CGRectGetMaxY(src) > h/s + 0.5) {
+                    haveNative = NO;
+                }
+            }
+            if (haveNative) {
+                CGFloat cx = w/(2*s), cy = h/(2*s);
+                cell = CGRectMake(cx + (src.origin.x - cx)*span, cy + (src.origin.y - cy)*span,
+                                  src.size.width*span, src.size.height*span);
+            } else {
+                CGFloat l = round((CGFloat)w*x/cols), r = round((CGFloat)w*(x+1)/cols);
+                CGFloat t = round((CGFloat)h*y/rows), b = round((CGFloat)h*(y+1)/rows);
+                src = CGRectMake(l/s, t/s, (r-l)/s, (b-t)/s);
+            }
+            CGRect px = CGRectMake(round(src.origin.x*s), round(src.origin.y*s), round(src.size.width*s), round(src.size.height*s));
+            px = CGRectIntersection(px, CGRectMake(0, 0, w, h));
+            if (CGRectIsEmpty(px)) continue;
+            CGImageRef part = CGImageCreateWithImageInRect(bitmap, px);
+            if (!part) { valid = NO; return; }
             CGFloat factor = MIN(ITScale / span, 1.0);
-            CGRect dest = CGRectInset(cell,cw*(1-factor)/2,ch*(1-factor)/2);
+            CGRect dest = CGRectInset(cell, cell.size.width*(1-factor)/2, cell.size.height*(1-factor)/2);
             CGContextSaveGState(ctx.CGContext);
             CGContextClipToRect(ctx.CGContext, cell);
             [[UIImage imageWithCGImage:part scale:s orientation:UIImageOrientationUp] drawInRect:dest];
@@ -136,8 +166,18 @@ static UIImage *ITPreview(UIImage *source) {
 }
 // 展开动画期间系统会自己操作外层 transform，此阶段只缩放内部图层，避免互相覆盖；
 // 静止在文件夹内时直接缩放整个 layer，让人工/系统图标底板与外圈一起缩小，不留透明边框。
-static char ITZoomOwner, ITZoomViews;
+static char ITZoomOwner, ITZoomViews, ITZoomStamp, ITZoomTimer;
 static char ITContentBase, ITContentApplied, ITLayerBase, ITLayerApplied;
+// 展开动画的清理回调在部分系统版本不会回调。只把标记后 0.8 秒内视为动画期，
+// 超时的关联标记自动失效并清掉，否则文件夹内图标会一直走旧的子层缩放。
+static BOOL ITZoomFresh(SBIconView *view) {
+    if (!objc_getAssociatedObject(view, &ITZoomOwner)) return NO;
+    NSNumber *stamp = objc_getAssociatedObject(view, &ITZoomStamp);
+    if (stamp && CACurrentMediaTime() - stamp.doubleValue < 0.8) return YES;
+    objc_setAssociatedObject(view, &ITZoomOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &ITZoomStamp, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return NO;
+}
 static void ITRemoveSublayerScale(SBIconView *view) {
     NSValue *last = objc_getAssociatedObject(view, &ITContentApplied);
     if (!last) return;
@@ -194,7 +234,7 @@ static void ITScaleContents(SBIconView *view, BOOL inside) {
         ITRemoveSublayerScale(view);
         return;
     }
-    if (objc_getAssociatedObject(view, &ITZoomOwner) != nil) {
+    if (ITZoomFresh(view)) {
         ITRemoveLayerScale(view);
         ITApplySublayerScale(view);
     } else {
@@ -204,7 +244,7 @@ static void ITScaleContents(SBIconView *view, BOOL inside) {
 }
 // 动画代理视图未必带 Folder 位置。仅在内部文件夹过渡期间标记，结束后按真实位置恢复。
 static BOOL ITNeedsScale(SBIconView *view) {
-    return objc_getAssociatedObject(view, &ITZoomOwner) != nil || ITInFolder(view);
+    return ITZoomFresh(view) || ITInFolder(view);
 }
 %group ITInnerZoom
 %hook _SBInnerFolderIconZoomAnimator
@@ -219,7 +259,17 @@ static BOOL ITNeedsScale(SBIconView *view) {
             [views addObject:view];
             objc_setAssociatedObject(view, &ITZoomOwner, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        objc_setAssociatedObject(view, &ITZoomStamp, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ITScaleContents(view, YES);
+        if (!objc_getAssociatedObject(self, &ITZoomTimer)) {
+            objc_setAssociatedObject(self, &ITZoomTimer, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSHashTable *watched = views;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                for (SBIconView *v in watched.allObjects) {
+                    if (!ITZoomFresh(v) && v.window) ITScaleContents(v, ITNeedsScale(v));
+                }
+            });
+        }
     }
     BOOL prior = ITInZoomCalculation;
     ITInZoomCalculation = YES;
@@ -231,6 +281,7 @@ static BOOL ITNeedsScale(SBIconView *view) {
     for (SBIconView *view in views.allObjects) {
         if (objc_getAssociatedObject(view, &ITZoomOwner) != views) continue;
         objc_setAssociatedObject(view, &ITZoomOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &ITZoomStamp, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 临时图标可能仍在最后一帧，等待其重新挂载或设置位置时再复原。
         if (ITInFolder(view)) ITScaleContents(view, YES);
         else if (view.window && [view respondsToSelector:@selector(location)] && [view.location isKindOfClass:NSString.class] && ([view.location containsString:@"Root"] || [view.location containsString:@"Dock"])) ITScaleContents(view, NO);
