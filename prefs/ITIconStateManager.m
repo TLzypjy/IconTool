@@ -545,7 +545,17 @@ static NSString *ITDiagStateSummary(NSString *path) {
             return NO;
         }
     }
-    NSUInteger pageCapacity = 4 * 6;
+    NSUInteger pageCapacity = 0;
+    // 桌面页容量必须匹配 SpringBoard 实际 grid:用户可能装了 4×4 等行列布局插件。
+    // 硬编码 4×6 会写出每页超过实际容量的非法布局,SB 启动校验失败即恢复旧布局覆盖写入
+    // (诊断日志证实:pageSlotsUsed=22 而 4×4 grid 上限 16)。从现有布局各页最大占用推断,
+    // 推断值永远 ≤ 真实容量,保证写入布局合法。
+    for (NSArray *page in cur[@"iconLists"]) {
+        NSUInteger s = [self occupiedSlots:page];
+        if (s != NSNotFound && s > pageCapacity) pageCapacity = s;
+    }
+    if (pageCapacity < 1) pageCapacity = 4 * 6;
+    diag[@"inferredPageCapacity"] = @(pageCapacity);
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
     // 关键:模板与格式探测必须以"当前桌面(cur)"为准。旧备份(clean)可能是历史 iOS 的
