@@ -870,7 +870,9 @@ static NSDictionary *ITLastSync;
 + (NSDictionary *)applyToHomeScreen {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSString *problem = [self pullDesktop:0];
-    if (problem) return @{@"sync":@NO,@"error":problem};
+    // 桌面同步读不到时不能中止写入:syncFoldersToIconState 自己会重新读取并校验 IconState,
+    // 按插件当前配置落盘。之前遇到"暂不可读/冲突"就直接 return,刚建的文件夹永远写不进桌面。
+    if (problem) [result setObject:problem forKey:@"pullWarning"];
     BOOL ok = [self syncFoldersToIconState];
     if (ok) {
         NSString *err = [self pullDesktop:1];

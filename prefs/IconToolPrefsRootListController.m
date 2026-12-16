@@ -311,7 +311,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.28"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.29"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -648,13 +648,15 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 
 // 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
 - (void)respringAction:(UIBarButtonItem *)sender {
-    if (![self it_pull:0]) return;
+    // 桌面同步读不到时不能吞掉整个写入:冲突弹窗交给用户选,其它读取失败就以插件配置为准继续。
+    // 之前这里直接 return,刚建好还没落桌面的文件夹会永远应用不上。
+    if (![self it_pull:0] && self.presentedViewController) return;
     NSDictionary *info = [ITIconStateManager applyToHomeScreen];
 
     BOOL synced = [[info objectForKey:@"sync"] boolValue];
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
 
-    // 空文件夹在 iOS 桌面上不渲染 —— 明确提示,避免"建了却没出现"的误判。
+    // 空文件夹在 iOS 桌面上不渲染 —— 单独列出来,并区分配置和桌面两侧。
     NSMutableArray *empty = [NSMutableArray array];
     for (NSDictionary *f in [ITPrefsManager folders]) {
         NSArray *apps = [f objectForKey:@"apps"];
@@ -670,7 +672,9 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         msg = [NSString stringWithFormat:@"已写入桌面布局,SpringBoard 正在重启。\n\n注意:空文件夹(%@)不会显示在桌面,先给它们加入应用才会出现。",
                                          [empty componentsJoinedByString:@"、"]];
     } else {
-        msg = @"文件夹与选中的应用已写入桌面布局,\nSpringBoard 正在重启。";
+        NSNumber *inserted = [info objectForKey:@"inserted"];
+        msg = [NSString stringWithFormat:@"文件夹与选中的应用已写入桌面布局(共 %@ 个文件夹),\nSpringBoard 正在重启。",
+                                         inserted ?: @"若干"];
     }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
