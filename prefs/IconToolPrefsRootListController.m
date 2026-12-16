@@ -311,7 +311,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.29"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.30"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -637,9 +637,8 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
             if (![ITIconStateManager restoreBackup]) err = @"初始布局不存在或写入失败。";
         }
         if (!deleting && !err) {
-            char *argv[] = {"killall", "-9", "SpringBoard", NULL};
-            pid_t pid;
-            if (posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, argv, environ)) err = @"已恢复，请手动重启桌面。";
+            err = [ITIconStateManager restartSpringBoardOnce];
+            if (err) err = @"已恢复,但自动重启失败,请手动重启桌面。";
         }
         dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
     }]];
@@ -665,9 +664,13 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         }
     }
 
+    NSString *restartWarning = [info objectForKey:@"restartWarning"];
+    NSString *pullWarning = [info objectForKey:@"pullWarning"];
     NSString *msg;
     if (!synced) {
         msg = [NSString stringWithFormat:@"IconState 写入失败,桌面未改动。\n诊断: %@", info];
+    } else if (restartWarning) {
+        msg = [NSString stringWithFormat:@"布局已写入,但自动重启桌面失败:%@\n请手动重启桌面后再看。", restartWarning];
     } else if (empty.count) {
         msg = [NSString stringWithFormat:@"已写入桌面布局,SpringBoard 正在重启。\n\n注意:空文件夹(%@)不会显示在桌面,先给它们加入应用才会出现。",
                                          [empty componentsJoinedByString:@"、"]];
@@ -675,6 +678,10 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         NSNumber *inserted = [info objectForKey:@"inserted"];
         msg = [NSString stringWithFormat:@"文件夹与选中的应用已写入桌面布局(共 %@ 个文件夹),\nSpringBoard 正在重启。",
                                          inserted ?: @"若干"];
+    }
+    // 真机排错:把同步警告附在弹窗里,便于确认桌面是否被识别。
+    if (synced && pullWarning) {
+        msg = [msg stringByAppendingFormat:@"\n(同步提示: %@)", pullWarning];
     }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title

@@ -861,10 +861,30 @@ static NSDictionary *ITLastSync;
     return nil;
 }
 
+// 稳健重启 SpringBoard：rootless 常见路径 + 传统路径 + PATH 兜底全部尝试。
+// 之前只写死 /var/jb/usr/bin/killall 且不检查返回值；该路径在部分设备上不存在时，
+// 文件写成功了但桌面没重启，表现为"应用了却不显示""恢复备份也没反应"。
++ (NSString *)restartSpringBoardOnce {
+    char *const args[] = {"killall", "-9", "SpringBoard", NULL};
+    const char *paths[] = {
+        "/var/jb/usr/bin/killall",
+        "/usr/bin/killall",
+        "/bin/killall",
+        "/var/jb/bin/killall",
+        NULL
+    };
+    pid_t pid = -1;
+    int rc = -1;
+    for (int i = 0; paths[i]; i++) {
+        rc = posix_spawn(&pid, paths[i], NULL, NULL, args, environ);
+        if (rc == 0) break;
+    }
+    if (rc != 0) rc = posix_spawnp(&pid, "killall", NULL, NULL, args, environ);
+    return rc == 0 ? nil : @"重启命令未找到,请手动重启桌面";
+}
+
 + (BOOL)restartDesktop {
-    char *args[] = {"killall", "-9", "SpringBoard", NULL};
-    pid_t pid;
-    return posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, args, environ) == 0;
+    return [self restartSpringBoardOnce] == nil;
 }
 
 + (NSDictionary *)applyToHomeScreen {
@@ -883,10 +903,10 @@ static NSDictionary *ITLastSync;
 
     if (ok) {
         // SIGKILL:SpringBoard 来不及把内存状态写回文件覆盖我们的修改。
-        const char *argv[] = { "killall", "-9", "SpringBoard", NULL };
-        pid_t pid;
-        posix_spawn(&pid, "/var/jb/usr/bin/killall", NULL, NULL, (char *const *)argv, environ);
-        [result setObject:@(YES) forKey:@"respringSent"];
+        // 必须确认重启命令真的发出去;否则布局文件写了但桌面不刷新。
+        NSString *restartErr = [self restartSpringBoardOnce];
+        [result setObject:@(restartErr == nil) forKey:@"respringSent"];
+        if (restartErr) result[@"restartWarning"] = restartErr;
     } else {
         [result setObject:@(NO) forKey:@"respringSent"];
     }
