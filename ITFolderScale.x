@@ -617,13 +617,17 @@ static void ITStartBackupTimer(void) {
     });
 }
 // SpringBoard 启动诊断:记录它实际读到的布局,与设置端写入日志对比可判断"写了被覆盖"。
-static void ITBootDiag(void) {
-    NSString *path = @"/var/mobile/Library/SpringBoard/IconState.plist";
+static void ITDiagWriteString(NSString *s) {
     NSString *log = @"/var/mobile/Library/Preferences/com.ishii.icontool.diag.log";
+    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:log];
+    if (h) { [h seekToEndOfFile]; [h writeData:[s dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile]; }
+    else [s writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+static NSString *ITDiagStateText(NSString *title, NSString *path) {
     NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
     NSDictionary *st = [NSDictionary dictionaryWithContentsOfFile:path];
-    NSMutableString *s = [NSMutableString stringWithFormat:@"[SPRINGBOARD BOOT] mtime=%@ size=%@ pages=%lu",
-                          attr[NSFileModificationDate] ?: @"?", attr[NSFileSize] ?: @"?",
+    NSMutableString *s = [NSMutableString stringWithFormat:@"[%@] mtime=%@ size=%@ pages=%lu",
+                          title, attr[NSFileModificationDate] ?: @"?", attr[NSFileSize] ?: @"?",
                           (unsigned long)[st[@"iconLists"] count]];
     for (NSArray *page in st[@"iconLists"]) {
         for (id e in page) {
@@ -633,10 +637,26 @@ static void ITBootDiag(void) {
             [s appendFormat:@"\n    [folder id=%@ name=%@ apps=%lu]", e[@"uniqueIdentifier"] ?: @"?", e[@"displayName"] ?: @"?", (unsigned long)n];
         }
     }
+    return s;
+}
+static void ITBootDiag(void) {
+    NSString *dir = @"/var/mobile/Library/SpringBoard";
+    NSString *path = [dir stringByAppendingPathComponent:@"IconState.plist"];
+    NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"MM-dd HH:mm:ss";
+    NSMutableString *s = [ITDiagStateText(@"SPRINGBOARD BOOT", path) mutableCopy];
+    [s appendString:@"\n[SPRINGBOARD DIR]"];
+    for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![file.lowercaseString hasSuffix:@".plist"]) continue;
+        NSDictionary *a = [NSFileManager.defaultManager attributesOfItemAtPath:[dir stringByAppendingPathComponent:file] error:nil];
+        [s appendFormat:@"\n    %@ (%@ bytes, %@)", file, a[NSFileSize] ?: @"?", a[NSFileModificationDate] ?: @"?"];
+    }
     [s appendString:@"\n"];
-    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:log];
-    if (h) { [h seekToEndOfFile]; [h writeData:[s dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile]; }
-    else [s writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    ITDiagWriteString(s);
+    // SB 启动约 2 秒后会写回内部布局覆盖外部修改;延迟再拍一次抓现行。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSString *t = [[ITDiagStateText(@"SPRINGBOARD +2s", path) mutableCopy] stringByAppendingString:@"\n"];
+        ITDiagWriteString(t);
+    });
 }
 %ctor {
     @autoreleasepool {

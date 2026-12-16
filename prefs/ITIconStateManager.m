@@ -494,28 +494,34 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSUInteger pageCapacity = 4 * 6;
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
-    // folderTemplate 只作为"结构与键名"参考;app 条目本身仍复用各自原始对象。
-    NSDictionary *folderTemplate = [self folderTemplateInState:clean];
+    // 关键:模板与格式探测必须以"当前桌面(cur)"为准。旧备份(clean)可能是历史 iOS 的
+    // 字符串条目格式(appEntriesAreDict=0 即来自它);用它写出 SpringBoard 不认的条目,
+    // 会被 SB 启动时判定布局无效并回滚覆盖(诊断日志已证实)。
+    NSDictionary *folderTemplate = [self folderTemplateInState:cur] ?: [self folderTemplateInState:clean];
     BOOL appDict = YES; // iOS 15+/16 默认字典结构
     BOOL foundSample = NO;
-    for (NSArray *page in clean[@"iconLists"]) {
-        if (![page isKindOfClass:[NSArray class]]) continue;
-        for (id entry in page) {
-            if ([entry isKindOfClass:NSDictionary.class] && (entry[@"gridSize"] || entry[@"widgetIdentifier"])) continue;
-            if ([self bundleIDOfEntry:entry] && ![self isFolderEntry:entry]) {
-                appDict = [entry isKindOfClass:[NSDictionary class]];
-                foundSample = YES;
-                break;
+    for (NSDictionary *src in @[cur, clean]) {
+        for (NSArray *page in src[@"iconLists"]) {
+            if (![page isKindOfClass:[NSArray class]]) continue;
+            for (id entry in page) {
+                if ([entry isKindOfClass:NSDictionary.class] && (entry[@"gridSize"] || entry[@"widgetIdentifier"])) continue;
+                if ([self bundleIDOfEntry:entry] && ![self isFolderEntry:entry]) {
+                    appDict = [entry isKindOfClass:[NSDictionary class]];
+                    foundSample = YES;
+                    break;
+                }
             }
+            if (foundSample) break;
         }
         if (foundSample) break;
     }
 
     // 干净状态里的 bid -> 条目映射(供组装文件夹复用真机原始结构)。
+    // 当前桌面条目优先注册,备份条目只兜底,避免旧格式条目混进新布局。
     NSMutableDictionary *entryMap = [NSMutableDictionary dictionary];
-    [self collectEntryMap:cur[@"iconLists"] into:entryMap];
-    [self collectEntryMap:cur[@"buttonBar"] into:entryMap];
     [self collectEntryMap:clean into:entryMap];
+    [self collectEntryMap:cur[@"buttonBar"] into:entryMap];
+    [self collectEntryMap:cur[@"iconLists"] into:entryMap];
 
     // 面板数据:所有被选中的 app。
     NSArray *rawFolders = plan ?: [ITPrefsManager folders];
