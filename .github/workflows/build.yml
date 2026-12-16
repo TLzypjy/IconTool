@@ -12,11 +12,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Test native folder moves and page growth
+        if: runner.os == 'macOS'
         run: |
           clang -fobjc-arc -framework Foundation LayoutTest.m prefs/ITIconStateManager.m prefs/ITPrefsManager.m -o "$RUNNER_TEMP/layout-test"
           "$RUNNER_TEMP/layout-test"
 
       - name: Test snapshot lifecycle
+        if: runner.os == 'macOS'
         run: |
           clang -fobjc-arc -framework Foundation SnapshotTest.m prefs/ITSnapshots.m -o "$RUNNER_TEMP/snapshot-test"
           "$RUNNER_TEMP/snapshot-test"
@@ -31,12 +33,14 @@ jobs:
           make package FINALPACKAGE=1
 
       - name: Verify bundle architecture
+        if: runner.os == 'macOS'
         run: |
           BUNDLE=$(find .theos -type f -name IconToolPrefs | head -1)
           echo "Bundle: $BUNDLE"
           lipo -info "$BUNDLE"
 
       - name: Verify staged Preferences entry point
+        if: runner.os == 'macOS'
         run: |
           DIR=.theos/_/var/jb/Library/PreferenceBundles/IconToolPrefs.bundle
           test "$(plutil -extract NSPrincipalClass raw "$DIR/Info.plist")" = IconToolPrefsRootListController
