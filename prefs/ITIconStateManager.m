@@ -500,7 +500,10 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSDictionary *folderTemplate = [self folderTemplateInState:cur] ?: [self folderTemplateInState:clean];
     BOOL appDict = YES; // iOS 15+/16 默认字典结构
     BOOL foundSample = NO;
-    for (NSDictionary *src in @[cur, clean]) {
+    NSMutableArray *probeSources = [NSMutableArray array];
+    if (cur) [probeSources addObject:cur];
+    if (clean) [probeSources addObject:clean];
+    for (NSDictionary *src in probeSources) {
         for (NSArray *page in src[@"iconLists"]) {
             if (![page isKindOfClass:[NSArray class]]) continue;
             for (id entry in page) {
