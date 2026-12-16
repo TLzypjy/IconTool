@@ -311,7 +311,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.30"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.31"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -593,10 +593,12 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 
 - (void)it_snapshotResult:(NSString *)error {
     [self it_refreshFolderRows];
-    if (!error) return;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"备份与恢复" message:error preferredStyle:UIAlertControllerStyleAlert];
+    NSString *msg = error ?: @"操作完成。如桌面未变化,请手动重启桌面一次。";
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"备份与恢复" message:msg preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.presentedViewController) [self presentViewController:a animated:YES completion:nil];
+    });
 }
 
 - (void)it_nameSnapshot:(NSDictionary *)row {
@@ -647,48 +649,45 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
 
 // 应用到桌面:先把数据真正写入 IconState.plist,再 SIGKILL SpringBoard。
 - (void)respringAction:(UIBarButtonItem *)sender {
-    // 桌面同步读不到时不能吞掉整个写入:冲突弹窗交给用户选,其它读取失败就以插件配置为准继续。
-    // 之前这里直接 return,刚建好还没落桌面的文件夹会永远应用不上。
-    if (![self it_pull:0] && self.presentedViewController) return;
-    NSDictionary *info = [ITIconStateManager applyToHomeScreen];
-
+    // 绝不提前 return:无论同步是否报错,都要按当前插件配置写入,并且一定弹结果框。
+    // 之前开头 it_pull:0 遇到冲突/已有弹窗就直接返回,既不写入也不弹窗,连排查机会都没有。
+    NSDictionary *info = [ITIconStateManager applyToHomeScreen] ?: @{};
     BOOL synced = [[info objectForKey:@"sync"] boolValue];
-    NSString *title = synced ? @"已应用到桌面" : @"写入失败";
 
-    // 空文件夹在 iOS 桌面上不渲染 —— 单独列出来,并区分配置和桌面两侧。
+    NSArray *folders = [ITPrefsManager folders];
+    NSUInteger withApps = 0;
     NSMutableArray *empty = [NSMutableArray array];
-    for (NSDictionary *f in [ITPrefsManager folders]) {
+    for (NSDictionary *f in folders) {
         NSArray *apps = [f objectForKey:@"apps"];
-        if (![apps isKindOfClass:[NSArray class]] || apps.count == 0) {
-            [empty addObject:[f objectForKey:@"name"] ?: @"未命名"];
-        }
+        if ([apps isKindOfClass:[NSArray class]] && apps.count) withApps++;
+        else [empty addObject:[f objectForKey:@"name"] ?: @"未命名"];
     }
 
-    NSString *restartWarning = [info objectForKey:@"restartWarning"];
-    NSString *pullWarning = [info objectForKey:@"pullWarning"];
-    NSString *msg;
+    NSString *title = synced ? @"已应用到桌面" : @"写入失败";
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.31\n配置文件夹 %lu 个(有应用 %lu 个)\n写入: %@",
+                     (unsigned long)folders.count, (unsigned long)withApps,
+                     synced ? @"成功" : @"失败"];
     if (!synced) {
-        msg = [NSString stringWithFormat:@"IconState 写入失败,桌面未改动。\n诊断: %@", info];
-    } else if (restartWarning) {
-        msg = [NSString stringWithFormat:@"布局已写入,但自动重启桌面失败:%@\n请手动重启桌面后再看。", restartWarning];
-    } else if (empty.count) {
-        msg = [NSString stringWithFormat:@"已写入桌面布局,SpringBoard 正在重启。\n\n注意:空文件夹(%@)不会显示在桌面,先给它们加入应用才会出现。",
-                                         [empty componentsJoinedByString:@"、"]];
+        msg = [msg stringByAppendingFormat:@"\n失败原因: %@", [info objectForKey:@"error"] ?: info];
     } else {
-        NSNumber *inserted = [info objectForKey:@"inserted"];
-        msg = [NSString stringWithFormat:@"文件夹与选中的应用已写入桌面布局(共 %@ 个文件夹),\nSpringBoard 正在重启。",
-                                         inserted ?: @"若干"];
-    }
-    // 真机排错:把同步警告附在弹窗里,便于确认桌面是否被识别。
-    if (synced && pullWarning) {
-        msg = [msg stringByAppendingFormat:@"\n(同步提示: %@)", pullWarning];
+        msg = [msg stringByAppendingFormat:@"\n实际写入文件夹: %@\n重启桌面: %@",
+               [info objectForKey:@"inserted"] ?: @"0",
+               [[info objectForKey:@"respringSent"] boolValue] ? @"已发出" : @"失败"];
+        if (empty.count) {
+            msg = [msg stringByAppendingFormat:@"\n空文件夹(%@)不会显示,需先加应用。",
+                   [empty componentsJoinedByString:@"、"]];
+        }
+        NSString *pullWarning = [info objectForKey:@"pullWarning"];
+        if (pullWarning) msg = [msg stringByAppendingFormat:@"\n同步提示: %@", pullWarning];
     }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:msg
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.presentedViewController) [self presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 // 应急:从首次同步前的备份恢复原始桌面布局。
