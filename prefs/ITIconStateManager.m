@@ -2,6 +2,7 @@
 #import "../ITGrid.h"
 #import "ITPrefsManager.h"
 #import <spawn.h>
+#import <stdarg.h>
 
 extern char **environ;
 
@@ -11,6 +12,37 @@ extern char **environ;
 static NSString *const kIconStateName = @"IconState.plist";
 static NSString *const kBackupName   = @"IconState.icontool-backup.plist";
 static NSDictionary *ITLastSync;
+
+// 持久化诊断日志:弹窗会被 SpringBoard 重启冲掉,日志文件不会。
+static NSString *const kITDiagLog = @"/var/mobile/Library/Preferences/com.ishii.icontool.diag.log";
+void ITDiagLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *body = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.dateFormat = @"MM-dd HH:mm:ss";
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [f stringFromDate:NSDate.date], body];
+    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:kITDiagLog];
+    if (h) { [h seekToEndOfFile]; [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile]; }
+    else [line writeToFile:kITDiagLog atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+// 桌面布局摘要:文件时间/大小 + 每个文件夹的 id/名字/应用数。
+static NSString *ITDiagStateSummary(NSString *path) {
+    NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSDictionary *st = [NSDictionary dictionaryWithContentsOfFile:path];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"mtime=%@ size=%@ pages=%lu",
+                          attr[NSFileModificationDate] ?: @"?", attr[NSFileSize] ?: @"?",
+                          (unsigned long)[st[@"iconLists"] count]];
+    for (NSArray *page in st[@"iconLists"]) {
+        for (id e in page) {
+            if (![e isKindOfClass:NSDictionary.class] || !(e[@"iconLists"] || e[@"iconList"])) continue;
+            NSUInteger n = 0;
+            for (id l in (e[@"iconLists"] ?: e[@"iconList"])) if ([l isKindOfClass:NSArray.class]) n += [l count];
+            [s appendFormat:@"\n    [folder id=%@ name=%@ apps=%lu]", e[@"uniqueIdentifier"] ?: @"?", e[@"displayName"] ?: @"?", (unsigned long)n];
+        }
+    }
+    return s;
+}
 
 @implementation ITIconStateManager
 
@@ -898,26 +930,36 @@ static NSDictionary *ITLastSync;
 
 + (NSDictionary *)applyToHomeScreen {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    NSString *path = [self iconStatePath];
+    ITDiagLog(@"=== APPLY BEGIN path=%@ ===", path);
+    ITDiagLog(@"BEFORE WRITE:\n%@", ITDiagStateSummary(path));
+    NSArray *cfg = [ITPrefsManager folders];
+    ITDiagLog(@"CONFIG folders=%lu", (unsigned long)cfg.count);
+    for (NSDictionary *f in cfg) {
+        ITDiagLog(@"  cfg id=%@ name=%@ apps=%lu", f[@"id"] ?: @"?", f[@"name"] ?: @"?", (unsigned long)[f[@"apps"] count]);
+    }
+
     NSString *problem = [self pullDesktop:0];
-    // 桌面同步读不到时不能中止写入:syncFoldersToIconState 自己会重新读取并校验 IconState,
-    // 按插件当前配置落盘。之前遇到"暂不可读/冲突"就直接 return,刚建的文件夹永远写不进桌面。
     if (problem) [result setObject:problem forKey:@"pullWarning"];
+    ITDiagLog(@"pullDesktop(0)=%@", problem ?: @"OK");
     BOOL ok = [self syncFoldersToIconState];
+    ITDiagLog(@"syncFoldersToIconState=%@ diag=%@", ok ? @"YES" : @"NO", [self lastSyncInfo]);
     if (ok) {
         NSString *err = [self pullDesktop:1];
         if (err) result[@"baselineWarning"] = err;
     }
     [result setObject:@(ok) forKey:@"sync"];
     [result addEntriesFromDictionary:[self lastSyncInfo]];
+    ITDiagLog(@"AFTER WRITE:\n%@", ITDiagStateSummary(path));
 
     if (ok) {
-        // SIGKILL:SpringBoard 来不及把内存状态写回文件覆盖我们的修改。
-        // 必须确认重启命令真的发出去;否则布局文件写了但桌面不刷新。
         NSString *restartErr = [self restartSpringBoardOnce];
         [result setObject:@(restartErr == nil) forKey:@"respringSent"];
         if (restartErr) result[@"restartWarning"] = restartErr;
+        ITDiagLog(@"RESCHEDULE restart=%@", restartErr ?: @"scheduled in 8s");
     } else {
         [result setObject:@(NO) forKey:@"respringSent"];
+        ITDiagLog(@"NO RESTART (write failed)");
     }
     ITLastSync = nil;
     return result;

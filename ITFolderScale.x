@@ -616,8 +616,31 @@ static void ITStartBackupTimer(void) {
         dispatch_resume(ITBackupTimer);
     });
 }
+// SpringBoard 启动诊断:记录它实际读到的布局,与设置端写入日志对比可判断"写了被覆盖"。
+static void ITBootDiag(void) {
+    NSString *path = @"/var/mobile/Library/SpringBoard/IconState.plist";
+    NSString *log = @"/var/mobile/Library/Preferences/com.ishii.icontool.diag.log";
+    NSDictionary *attr = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSDictionary *st = [NSDictionary dictionaryWithContentsOfFile:path];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"[SPRINGBOARD BOOT] mtime=%@ size=%@ pages=%lu",
+                          attr[NSFileModificationDate] ?: @"?", attr[NSFileSize] ?: @"?",
+                          (unsigned long)[st[@"iconLists"] count]];
+    for (NSArray *page in st[@"iconLists"]) {
+        for (id e in page) {
+            if (![e isKindOfClass:NSDictionary.class] || !(e[@"iconLists"] || e[@"iconList"])) continue;
+            NSUInteger n = 0;
+            for (id l in (e[@"iconLists"] ?: e[@"iconList"])) if ([l isKindOfClass:NSArray.class]) n += [l count];
+            [s appendFormat:@"\n    [folder id=%@ name=%@ apps=%lu]", e[@"uniqueIdentifier"] ?: @"?", e[@"displayName"] ?: @"?", (unsigned long)n];
+        }
+    }
+    [s appendString:@"\n"];
+    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:log];
+    if (h) { [h seekToEndOfFile]; [h writeData:[s dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile]; }
+    else [s writeToFile:log atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 %ctor {
     @autoreleasepool {
+        ITBootDiag();
         ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);

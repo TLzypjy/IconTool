@@ -1,5 +1,8 @@
 #import <Foundation/Foundation.h>
 
+// 持久化诊断日志(设置端与 SpringBoard 端共用同一文件)。
+void ITDiagLog(NSString *fmt, ...);
+
 @interface ITIconStateManager : NSObject
 
 // 把 ITPrefsManager 里的文件夹配置真正写入 SpringBoard 桌面布局(IconState.plist)。
