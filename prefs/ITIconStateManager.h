@@ -21,6 +21,10 @@ void ITDiagLog(NSString *fmt, ...);
 // 稳健重启桌面:多路径 killall + PATH 兜底。返回 nil 表示命令已发出。
 + (NSString *)restartSpringBoardOnce;
 
+// 把当前布局同步进 SpringBoard 的权威期望布局(DesiredIconState.plist)。
+// iOS 16 SB 启动时以 Desired 为准覆盖 IconState,不同步则每次重启都被打回。
++ (BOOL)updateDesiredIconStateWithPages:(NSArray *)pages pageIDs:(NSArray *)pageIDs;
+
 
 // mode: 0 自动，1 冲突保留插件，2 冲突保留桌面。返回 nil 表示成功。
 + (NSString *)pullDesktop:(NSInteger)mode;

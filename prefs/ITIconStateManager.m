@@ -346,7 +346,34 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSData *data = [NSData dataWithContentsOfFile:src];
     NSDictionary *layout = [NSDictionary dictionaryWithContentsOfFile:src];
     if (![layout[@"iconLists"] isKindOfClass:NSArray.class] || ![layout[@"iconLists"] count]) return NO;
-    return [data writeToFile:dst atomically:YES] && [[NSData dataWithContentsOfFile:dst] isEqual:data];
+    BOOL ok = [data writeToFile:dst atomically:YES] && [[NSData dataWithContentsOfFile:dst] isEqual:data];
+    if (ok) [self updateDesiredIconStateWithPages:layout[@"iconLists"] pageIDs:layout[@"listUniqueIdentifiers"]];
+    return ok;
+}
+
+// 把当前布局同步进 SpringBoard 的权威期望布局文件。
+// 只替换 iconLists(页)和 listUniqueIdentifiers(页标识),其余键保持 SB 自己的期望结构原样,
+// 避免顶层结构差异导致 SB 解析失败再次回滚。
++ (BOOL)updateDesiredIconStateWithPages:(NSArray *)pages pageIDs:(NSArray *)pageIDs {
+    if (![pages isKindOfClass:NSArray.class] || !pages.count) return NO;
+    NSString *dir = [[self iconStatePath] stringByDeletingLastPathComponent];
+    NSString *desiredPath = [dir stringByAppendingPathComponent:@"DesiredIconState.plist"];
+    NSMutableDictionary *next = [self deepMutable:[NSDictionary dictionaryWithContentsOfFile:desiredPath]];
+    if (!next) next = [NSMutableDictionary dictionary];
+    [next setObject:[pages mutableCopy] forKey:@"iconLists"];
+    if (pageIDs && [next objectForKey:@"listUniqueIdentifiers"] != nil) {
+        [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
+    }
+    NSError *err = nil;
+    NSData *out = [NSPropertyListSerialization dataWithPropertyList:next
+                                                             format:NSPropertyListBinaryFormat_v1_0
+                                                            options:0 error:&err];
+    if (!out) return NO;
+    BOOL ok = [out writeToFile:desiredPath options:NSDataWritingAtomic error:&err];
+    NSDictionary *disk = ok ? [NSDictionary dictionaryWithContentsOfFile:desiredPath] : nil;
+    ok = ok && [disk isEqual:next];
+    ITDiagLog(@"DESIRED SYNC ok=%@ path=%@", ok ? @"YES" : @"NO", desiredPath);
+    return ok;
 }
 
 + (NSDictionary *)lastSyncInfo {
@@ -697,6 +724,14 @@ static NSString *ITDiagStateSummary(NSString *path) {
     } else if (out) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
+    if (ok) {
+        // iOS 16 双布局机制:SpringBoard 维护 DesiredIconState.plist 作为权威期望布局,
+        // 启动时发现 IconState 与它不一致,就会用 Desired 覆盖回 IconState(诊断日志证实,
+        // 每次重启后 1 秒内布局被打回)。必须把同样的布局同步写进 Desired,否则永不生效。
+        BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
+        diag[@"desiredSynced"] = @(dOk);
+        if (!dOk) diag[@"desiredSyncWarning"] = @"DesiredIconState 同步失败,重启后可能被还原";
+    }
     if (ok && !plan) {
         // 写回清理后的草稿选择，并清空已执行的待移除记录。
         NSDictionary *oldPrefs = [NSDictionary dictionaryWithContentsOfFile:[self syncPrefsPath]];
@@ -894,6 +929,8 @@ static NSString *ITDiagStateSummary(NSString *path) {
     if (!next || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:plan[@"state"]]) return @"桌面已变化，请重新点击一键打散。";
     if (![next writeToFile:path atomically:YES]) return @"桌面写入失败，未打散。";
     if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面校验失败，请检查当前布局。";
+    // 打散后的摊平布局同样要同步 DesiredIconState,否则重启后被 SB 打回旧文件夹布局。
+    [self updateDesiredIconStateWithPages:next[@"iconLists"] pageIDs:next[@"listUniqueIdentifiers"]];
     if (![prefs writeToFile:prefsPath atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:prefsPath] isEqual:prefs]) {
         BOOL rolled = [[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next] && [plan[@"state"] writeToFile:path atomically:YES];
         if (old) rolled = [old writeToFile:prefsPath atomically:YES] && rolled;
