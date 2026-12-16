@@ -376,6 +376,33 @@ static NSString *ITDiagStateSummary(NSString *path) {
     return ok;
 }
 
+// 第三个持久化源:SpringBoard 把图标状态也存在 com.apple.springboard 偏好里(CFPreferences)。
+// 磁盘上 IconState/Desired 都换成新布局后 SB 仍打回旧布局,说明它从偏好恢复。
+// 这里把同样的布局写进偏好,并先 dump 现有 iconstate 类键名/大小供诊断。
++ (void)updateLegacyPrefsIconState:(NSDictionary *)state {
+    if (![state isKindOfClass:NSDictionary.class]) return;
+    CFStringRef app = CFSTR("com.apple.springboard");
+    CFArrayRef keys = CFPreferencesCopyKeyList(app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    if (keys) {
+        NSMutableArray *hits = [NSMutableArray array];
+        for (CFIndex i = 0; i < CFArrayGetCount(keys); i++) {
+            NSString *n = (__bridge NSString *)CFArrayGetValueAtIndex(keys, i);
+            if (n && [n.lowercaseString containsString:@"iconstate"]) {
+                id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)n, app));
+                NSData *d = [NSPropertyListSerialization dataWithPropertyList:v format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+                [hits addObject:[NSString stringWithFormat:@"%@(%@ bytes)", n, d ? @(d.length) : @"?"]];
+            }
+        }
+        ITDiagLog(@"SB PREFS iconstate keys: %@", hits);
+        CFRelease(keys);
+    } else {
+        ITDiagLog(@"SB PREFS key list unavailable (cfprefsd)");
+    }
+    CFPreferencesSetAppValue(CFSTR("iconState"), (__bridge CFTypeRef)state, app);
+    CFPreferencesAppSynchronize(app);
+    ITDiagLog(@"SB PREFS iconState written (%@ pages)", @(1));
+}
+
 + (NSDictionary *)lastSyncInfo {
     return ITLastSync ?: @{};
 }
@@ -731,6 +758,8 @@ static NSString *ITDiagStateSummary(NSString *path) {
         BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
         diag[@"desiredSynced"] = @(dOk);
         if (!dOk) diag[@"desiredSyncWarning"] = @"DesiredIconState 同步失败,重启后可能被还原";
+        // 第三源:com.apple.springboard 偏好里的 iconState,SB 仍可能从这里恢复。
+        [self updateLegacyPrefsIconState:state];
     }
     if (ok && !plan) {
         // 写回清理后的草稿选择，并清空已执行的待移除记录。

@@ -646,9 +646,19 @@ static void ITBootDiag(void) {
     NSMutableString *s = [ITDiagStateText(@"SPRINGBOARD BOOT", path) mutableCopy];
     [s appendString:@"\n[SPRINGBOARD DIR]"];
     for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
-        if (![file.lowercaseString hasSuffix:@".plist"]) continue;
         NSDictionary *a = [NSFileManager.defaultManager attributesOfItemAtPath:[dir stringByAppendingPathComponent:file] error:nil];
         [s appendFormat:@"\n    %@ (%@ bytes, %@)", file, a[NSFileSize] ?: @"?", a[NSFileModificationDate] ?: @"?"];
+    }
+    // 第三源排查:com.apple.springboard.plist 里的 iconstate 类键(SB 可能从偏好恢复布局)。
+    NSDictionary *sbp = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.springboard.plist"];
+    [s appendString:@"\n[SB PREFS FILE]"];
+    for (NSString *k in sbp) {
+        if (![k.lowercaseString containsString:@"iconstate"]) continue;
+        NSData *d = [NSPropertyListSerialization dataWithPropertyList:sbp[k] format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        NSUInteger folders = 0;
+        NSDictionary *st = ([sbp[k] isKindOfClass:NSDictionary.class] ? sbp[k] : nil);
+        for (NSArray *pg in st[@"iconLists"]) for (id e in pg) if ([e isKindOfClass:NSDictionary.class] && (e[@"iconLists"] || e[@"iconList"])) folders++;
+        [s appendFormat:@"\n    %@ (%@ bytes, folders=%lu)", k, d ? @(d.length) : @"?", (unsigned long)folders];
     }
     [s appendString:@"\n"];
     ITDiagWriteString(s);
