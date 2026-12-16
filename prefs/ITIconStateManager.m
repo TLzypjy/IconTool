@@ -897,7 +897,6 @@ static NSString *ITDiagStateSummary(NSString *path) {
 // 之前只写死 /var/jb/usr/bin/killall 且不检查返回值；该路径在部分设备上不存在时，
 // 文件写成功了但桌面没重启，表现为"应用了却不显示""恢复备份也没反应"。
 + (NSString *)restartSpringBoardOnce {
-    char *const args[] = {"killall", "-9", "SpringBoard", NULL};
     const char *paths[] = {
         "/var/jb/usr/bin/killall",
         "/usr/bin/killall",
