@@ -311,7 +311,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.31"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.32"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -664,15 +664,15 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.31\n配置文件夹 %lu 个(有应用 %lu 个)\n写入: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.32\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {
         msg = [msg stringByAppendingFormat:@"\n失败原因: %@", [info objectForKey:@"error"] ?: info];
     } else {
-        msg = [msg stringByAppendingFormat:@"\n实际写入文件夹: %@\n重启桌面: %@",
+        msg = [msg stringByAppendingFormat:@"\n实际写入文件夹: %@\n文件回读校验: %@\n桌面重启: 3 秒后自动进行",
                [info objectForKey:@"inserted"] ?: @"0",
-               [[info objectForKey:@"respringSent"] boolValue] ? @"已发出" : @"失败"];
+               [[info objectForKey:@"readbackVerified"] boolValue] ? @"通过" : @"未通过"];
         if (empty.count) {
             msg = [msg stringByAppendingFormat:@"\n空文件夹(%@)不会显示,需先加应用。",
                    [empty componentsJoinedByString:@"、"]];

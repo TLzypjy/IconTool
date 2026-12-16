@@ -873,14 +873,23 @@ static NSDictionary *ITLastSync;
         "/var/jb/bin/killall",
         NULL
     };
-    pid_t pid = -1;
-    int rc = -1;
+    // 先确认有可用的 killall,但不立即执行:调用方需要先弹结果框,否则
+    // SpringBoard 重启会把设置页整个冲掉,用户看不到任何诊断。
+    const char *chosen = NULL;
     for (int i = 0; paths[i]; i++) {
-        rc = posix_spawn(&pid, paths[i], NULL, NULL, args, environ);
-        if (rc == 0) break;
+        if (access(paths[i], X_OK) == 0) { chosen = paths[i]; break; }
     }
-    if (rc != 0) rc = posix_spawnp(&pid, "killall", NULL, NULL, args, environ);
-    return rc == 0 ? nil : @"重启命令未找到,请手动重启桌面";
+    if (!chosen) {
+        if (access("/usr/bin/killall", F_OK) == 0) chosen = "/usr/bin/killall";
+        else return @"重启命令未找到,请手动重启桌面";
+    }
+    const char *path = chosen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        pid_t pid = -1;
+        int rc = posix_spawn(&pid, path, NULL, NULL, args, environ);
+        if (rc != 0) posix_spawnp(&pid, "killall", NULL, NULL, args, environ);
+    });
+    return nil;
 }
 
 + (BOOL)restartDesktop {
