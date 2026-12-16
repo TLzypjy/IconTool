@@ -917,9 +917,11 @@ static NSString *ITDiagStateSummary(NSString *path) {
     }
     const char *path = chosen;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        char *const bargs[] = {"killall", "-9", "SpringBoard", NULL};
         pid_t pid = -1;
-        int rc = posix_spawn(&pid, path, NULL, NULL, args, environ);
-        if (rc != 0) posix_spawnp(&pid, "killall", NULL, NULL, args, environ);
+        int rc = posix_spawn(&pid, path, NULL, NULL, bargs, environ);
+        if (rc != 0) posix_spawnp(&pid, "killall", NULL, NULL, bargs, environ);
+        ITDiagLog(@"RESTART FIRED path=%@ rc=%d", [NSString stringWithUTF8String:path], rc);
     });
     return nil;
 }
