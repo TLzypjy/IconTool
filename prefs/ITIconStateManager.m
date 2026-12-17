@@ -41,6 +41,17 @@ static NSString *ITDiagStateSummary(NSString *path) {
             [s appendFormat:@"\n    [folder id=%@ name=%@ apps=%lu]", e[@"uniqueIdentifier"] ?: @"?", e[@"displayName"] ?: @"?", (unsigned long)n];
         }
     }
+    NSArray *dock = [st[@"buttonBar"] isKindOfClass:NSArray.class] ? st[@"buttonBar"] : nil;
+    if (dock) {
+        NSMutableArray *dockIDs = [NSMutableArray array];
+        for (id e in dock) {
+            NSString *bid = nil;
+            if ([e isKindOfClass:NSString.class]) bid = e;
+            else if ([e isKindOfClass:NSDictionary.class]) bid = e[@"bundleIdentifier"] ?: e[@"displayIdentifier"];
+            [dockIDs addObject:bid.length ? bid : @"?"];
+        }
+        [s appendFormat:@"\n    [dock] %@", [dockIDs componentsJoinedByString:@", "]];
+    }
     return s;
 }
 
@@ -356,26 +367,34 @@ static NSString *ITDiagStateSummary(NSString *path) {
 // 避免顶层结构差异导致 SB 解析失败再次回滚。
 + (BOOL)updateDesiredIconStateWithPages:(NSArray *)pages pageIDs:(NSArray *)pageIDs {
     if (![pages isKindOfClass:NSArray.class] || !pages.count) return NO;
-    NSString *dir = [[self iconStatePath] stringByDeletingLastPathComponent];
-    NSString *desiredPath = [dir stringByAppendingPathComponent:@"DesiredIconState.plist"];
-    NSMutableDictionary *next = [self deepMutable:[NSDictionary dictionaryWithContentsOfFile:desiredPath]];
-    if (!next) next = [NSMutableDictionary dictionary];
-    [next setObject:[pages mutableCopy] forKey:@"iconLists"];
-    // All callers invoke this after writing IconState. Copy Dock from that same
-    // committed state rather than retaining a stale Dock in DesiredIconState.
     NSDictionary *committed = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
     if (![committed[@"iconLists"] isEqual:pages]) {
         ITDiagLog(@"DESIRED SYNC aborted: committed pages changed");
         return NO;
     }
+    NSString *dir = [[self iconStatePath] stringByDeletingLastPathComponent];
+    NSString *desiredPath = [dir stringByAppendingPathComponent:@"DesiredIconState.plist"];
+    NSDictionary *desiredDisk = [NSDictionary dictionaryWithContentsOfFile:desiredPath];
+    // 期望布局文件不存在时用刚提交的完整 IconState 作底稿。之前写成只含 pages 的
+    // 极简 plist，系统会按默认配置重建缺失的 Dock（常出现 Safari 等系统建议图标）。
+    NSMutableDictionary *next = [self deepMutable:(desiredDisk ?: committed)];
+    if (!next) return NO;
+    [next setObject:[self deepMutable:pages] forKey:@"iconLists"];
+    if (pageIDs) [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
     id dock = committed[@"buttonBar"];
     if (dock && ![dock isKindOfClass:NSArray.class]) return NO;
-    if (dock) next[@"buttonBar"] = [self deepMutable:dock];
-    else [next removeObjectForKey:@"buttonBar"];
-    ITDiagLog(@"DOCK SYNC source=committed IconState entries=%@", dock ?: @[]);
-    if (pageIDs && [next objectForKey:@"listUniqueIdentifiers"] != nil) {
-        [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
+    NSMutableArray *dockIDs = [NSMutableArray array];
+    if ([dock isKindOfClass:NSArray.class]) {
+        for (id e in dock) {
+            NSString *bid = [self bundleIDOfEntry:e];
+            [dockIDs addObject:bid.length ? bid : @"?"];
+        }
+        next[@"buttonBar"] = [self deepMutable:dock];
+    } else {
+        [next removeObjectForKey:@"buttonBar"];
     }
+    ITDiagLog(@"DOCK SYNC source=committed entries=%@ base=%@",
+              [dockIDs componentsJoinedByString:@","], desiredDisk ? @"existingDesired" : @"committedIconState");
     NSError *err = nil;
     NSData *out = [NSPropertyListSerialization dataWithPropertyList:next
                                                              format:NSPropertyListBinaryFormat_v1_0

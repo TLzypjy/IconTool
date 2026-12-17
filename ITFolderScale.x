@@ -138,13 +138,14 @@ static BOOL ITInFolder(SBIconView *v) {
 @end
 static UIImage *ITPreview(UIImage *source) {
     CGImageRef bitmap = source.CGImage;
-    if (!bitmap || source.imageOrientation != UIImageOrientationUp) return source;
+    if (!bitmap) return source;
     size_t w = CGImageGetWidth(bitmap), h = CGImageGetHeight(bitmap);
     BOOL metrics = [source respondsToSelector:@selector(numberOfColumns)] && [source respondsToSelector:@selector(numberOfRows)];
     NSUInteger cols = metrics ? [source numberOfColumns] : (NSUInteger)grid.x;
     NSUInteger rows = metrics ? [source numberOfRows] : (NSUInteger)grid.y;
     if (!cols || !rows || cols > 16 || rows > 16) { cols = (NSUInteger)grid.x; rows = (NSUInteger)grid.y; }
-    if (w < cols || h < rows || w > 1024 || h > 1024) return source;
+    // 密集网格（5×5/6×6）的源画布像素可能超过 1024，之前的上限会让预览直接退回原图导致外圈被裁。
+    if (w < cols || h < rows || w > 4096 || h > 4096) return source;
     CGFloat s = source.scale;
     // SBIconGridImage 的原生日格坐标包含真实留白和间距；直接均分整张画布会把
     // 小图标挤到圆角外。没有该接口时退回均分。
@@ -176,9 +177,15 @@ static UIImage *ITPreview(UIImage *source) {
             }
             if (haveNative) {
                 CGFloat cx = w/(2*s), cy = h/(2*s);
-                cell = CGRectMake(cx + (src.origin.x - cx)*span, cy + (src.origin.y - cy)*span,
-                                  src.size.width*span, src.size.height*span);
-            } else {
+                CGRect mapped = CGRectMake(cx + (src.origin.x - cx)*span, cy + (src.origin.y - cy)*span,
+                                           src.size.width*span, src.size.height*span);
+                CGRect safe = CGRectMake(w * inset / s, h * inset / s, w * span / s, h * span / s);
+                // 原生格坐标映射后必须完整落在 80% 安全区内；越界就退回等分网格，
+                // 保证外圈图标不被圆角遮罩裁掉。
+                if (CGRectContainsRect(CGRectInset(safe, -0.5, -0.5), mapped)) cell = mapped;
+                else haveNative = NO;
+            }
+            if (!haveNative) {
                 CGFloat l = round((CGFloat)w*x/cols), r = round((CGFloat)w*(x+1)/cols);
                 CGFloat t = round((CGFloat)h*y/rows), b = round((CGFloat)h*(y+1)/rows);
                 src = CGRectMake(l/s, t/s, (r-l)/s, (b-t)/s);
@@ -639,6 +646,17 @@ static NSString *ITDiagStateText(NSString *title, NSString *path) {
             [s appendFormat:@"\n    [folder id=%@ name=%@ apps=%lu]", e[@"uniqueIdentifier"] ?: @"?", e[@"displayName"] ?: @"?", (unsigned long)n];
         }
     }
+    NSArray *dock = [st[@"buttonBar"] isKindOfClass:NSArray.class] ? st[@"buttonBar"] : nil;
+    if (dock) {
+        NSMutableArray *dockIDs = [NSMutableArray array];
+        for (id e in dock) {
+            NSString *bid = nil;
+            if ([e isKindOfClass:NSString.class]) bid = e;
+            else if ([e isKindOfClass:NSDictionary.class]) bid = e[@"bundleIdentifier"] ?: e[@"displayIdentifier"];
+            [dockIDs addObject:bid.length ? bid : @"?"];
+        }
+        [s appendFormat:@"\n    [dock] %@", [dockIDs componentsJoinedByString:@", "]];
+    }
     return s;
 }
 // 记录写 IconState 的调用方:逐帧给出镜像名+偏移,直接点名是 SpringBoard 本体还是某个插件在打回布局。
@@ -746,45 +764,44 @@ static void ITBootDiag(void) {
         ITFloatingDock = NSClassFromString(@"SBFloatingDockView");
         ITIconClass = NSClassFromString(@"SBIconView");
         ITFolderClass = NSClassFromString(@"SBFolderIcon");
-        if (grid.percent != 100) {
-            Class listBase = NSClassFromString(@"SBIconListView");
-            if (listBase && [listBase instancesRespondToSelector:@selector(usesGlassGroup)] && [listBase instancesRespondToSelector:@selector(setUsesGlassGroup:)]) {
-                %init(ITFolderGlass);
-            }
-            if (ITIconClass && [ITFloatyFolder instancesRespondToSelector:@selector(scrollView)] &&
-                [ITFloatyFolder instancesRespondToSelector:@selector(scrollViewWillBeginDragging:)] &&
-                [ITFloatyFolder instancesRespondToSelector:@selector(_currentPageIndexDidChange)]) {
-                %init(ITFolderPaging);
-            }
-            Class animator = NSClassFromString(@"_SBInnerFolderIconZoomAnimator");
-            if ([animator instancesRespondToSelector:@selector(_calculateZoomedOffset:scale:forIcon:withView:)] && [animator instancesRespondToSelector:@selector(_cleanupAnimation)]) {
-                %init(ITInnerZoom);
-            }
-            if ([ITIconClass instancesRespondToSelector:@selector(setLocation:)]) {
-                %init(ITLocationScale);
-            }
-            Class cover = NSClassFromString(@"SBFolderIconImageView");
-            if (cover) {
-                if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndex:)]) {
-                    %init(ITMiniFrame);
-                }
-                if ([cover instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
-                    %init(ITMiniVisible);
-                }
-                if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
-                    %init(ITMiniPath);
-                }
-            }
-            if (ITIconClass && [ITIconClass instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
-                %init(ITMiniIconView);
-            }
-            if (NSClassFromString(@"_SBIconGridWrapperView")) {
-                %init(ITMiniGrid);
-            }
-            if (cover && [cover instancesRespondToSelector:@selector(prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:)]) {
-                %init(ITFolderCrossfade);
-            }
-            %init;
+        // 100% 图标大小时封面仍需预览留白与开合落点校正，全部钩子无条件初始化。
+        Class listBase = NSClassFromString(@"SBIconListView");
+        if (listBase && [listBase instancesRespondToSelector:@selector(usesGlassGroup)] && [listBase instancesRespondToSelector:@selector(setUsesGlassGroup:)]) {
+            %init(ITFolderGlass);
         }
+        if (ITIconClass && [ITFloatyFolder instancesRespondToSelector:@selector(scrollView)] &&
+            [ITFloatyFolder instancesRespondToSelector:@selector(scrollViewWillBeginDragging:)] &&
+            [ITFloatyFolder instancesRespondToSelector:@selector(_currentPageIndexDidChange)]) {
+            %init(ITFolderPaging);
+        }
+        Class animator = NSClassFromString(@"_SBInnerFolderIconZoomAnimator");
+        if ([animator instancesRespondToSelector:@selector(_calculateZoomedOffset:scale:forIcon:withView:)] && [animator instancesRespondToSelector:@selector(_cleanupAnimation)]) {
+            %init(ITInnerZoom);
+        }
+        if ([ITIconClass instancesRespondToSelector:@selector(setLocation:)]) {
+            %init(ITLocationScale);
+        }
+        Class cover = NSClassFromString(@"SBFolderIconImageView");
+        if (cover) {
+            if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndex:)]) {
+                %init(ITMiniFrame);
+            }
+            if ([cover instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
+                %init(ITMiniVisible);
+            }
+            if ([cover instancesRespondToSelector:@selector(frameForMiniIconAtIndexPath:)]) {
+                %init(ITMiniPath);
+            }
+        }
+        if (ITIconClass && [ITIconClass instancesRespondToSelector:@selector(visibleImageRelativeFrameForMiniIconAtIndex:)]) {
+            %init(ITMiniIconView);
+        }
+        if (NSClassFromString(@"_SBIconGridWrapperView")) {
+            %init(ITMiniGrid);
+        }
+        if (cover && [cover instancesRespondToSelector:@selector(prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:)]) {
+            %init(ITFolderCrossfade);
+        }
+        %init;
     }
 }
