@@ -118,8 +118,11 @@ static NSString *ITDiagStateSummary(NSString *path) {
         for (id item in (NSArray *)node) [self collectEntryMap:item into:map];
     } else if ([node isKindOfClass:[NSDictionary class]]) {
         NSString *bid = [self bundleIDOfEntry:node];
-        if (bid && ![self isFolderEntry:node] && ![map objectForKey:bid]) {
-            [map setObject:node forKey:bid];
+        if (bid && ![self isFolderEntry:node]) {
+            id old = [map objectForKey:bid];
+            // 字典条目优先于根页字符串条目,不能被后收集的字符串覆盖。
+            if (!old || (![old isKindOfClass:NSDictionary.class] && [node isKindOfClass:NSDictionary.class]))
+                [map setObject:node forKey:bid];
         }
         for (id val in ((NSDictionary *)node).allValues) {
             if ([val isKindOfClass:[NSArray class]] || [val isKindOfClass:[NSDictionary class]]) {
@@ -307,21 +310,21 @@ static NSString *ITDiagStateSummary(NSString *path) {
     // FBSimulatorControl 证明文件夹条目只需 listType/displayName/iconLists 三个键。
     NSMutableDictionary *folder = [NSMutableDictionary dictionary];
 
-    // 文件夹里的 app 条目:直接复用真机原始条目,保证结构与渲染完全一致。
+    // 文件夹里的 app 条目:必须复用真机字典条目。根页上的字符串条目(纯 bundle id)
+    // 原样搬进文件夹会被 SpringBoard 当成无效条目丢掉——这正是 Safari 每次重启
+    // 被"补"回 Dock 第二位的根因(0.7.48 诊断: entryMap 里 Safari 只有根页字符串)。
     NSMutableArray *entries = [NSMutableArray array];
     for (NSString *bid in bids) {
         id original = [entryMap objectForKey:bid];
-        if (original) {
+        if ([original isKindOfClass:NSDictionary.class] && ![self isFolderEntry:original]) {
             [entries addObject:original];
-        } else if (appDict) {
-            // 真机条目表里找不到(理论上不会),按字典结构兜底。
+        } else {
+            // 没有可用字典条目(只有根页字符串/缺失)时按系统字典字段兜底。
             [entries addObject:@{
                 @"bundleIdentifier": bid,
                 @"displayIdentifier": bid,
                 @"displayName": [[bid componentsSeparatedByString:@"."] lastObject] ?: bid
             }];
-        } else {
-            [entries addObject:bid];
         }
     }
 
@@ -786,13 +789,6 @@ static NSString *ITDiagStateSummary(NSString *path) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
     if (ok) {
-        // 留一份期望布局副本:SpringBoard 若在启动时被系统塞入 Safari 等额外 Dock 图标,
-        // SpringBoard 侧会拿这份副本覆盖写坏的 IconState 并重启一次桌面(见 ITFolderScale.x)。
-        NSString *keepDir = @"/var/mobile/Library/IconTool";
-        NSString *keepPath = [keepDir stringByAppendingPathComponent:@"expected_iconstate.plist"];
-        [NSFileManager.defaultManager createDirectoryAtPath:keepDir withIntermediateDirectories:YES attributes:nil error:nil];
-        BOOL kept = [out writeToFile:keepPath options:NSDataWritingAtomic error:nil];
-        diag[@"expectedSaved"] = @(kept);
         // 不能再留 DesiredIconState(见 updateDesiredIconStateWithPages 注释):删掉它,
         // SB 启动时只读我们写好的 IconState,Dock 才不会被重建成默认布局。
         BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
@@ -817,6 +813,18 @@ static NSString *ITDiagStateSummary(NSString *path) {
         // 记下写过的名字,下次同步才能把改名/删除后残留的文件夹从桌面摘掉。
         [ITPrefsManager setWrittenFolderNames:[[ourNames allObjects] sortedArrayUsingSelector:@selector(compare:)]];
     }
+
+    // 诊断:文件夹内仍以根页字符串形式写入的条目。文件夹内必须是字典条目,
+    // 字符串条目会被 SpringBoard 丢弃,进而把 Safari 按默认位置补回 Dock。
+    NSMutableArray *stringEntries = [NSMutableArray array];
+    for (NSDictionary *entry in folderEntries) {
+        for (NSArray *list in entry[@"iconLists"]) {
+            if (![list isKindOfClass:NSArray.class]) continue;
+            for (id e in list) if ([e isKindOfClass:NSString.class]) [stringEntries addObject:e];
+        }
+    }
+    diag[@"stringFolderEntryCount"] = @(stringEntries.count);
+    if (stringEntries.count) diag[@"stringFolderEntries"] = stringEntries;
 
     [diag setObject:@(ok) forKey:@"success"];
     [diag setObject:writtenFolders forKey:@"writtenFolders"];
