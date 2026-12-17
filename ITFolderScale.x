@@ -271,7 +271,7 @@ static void ITApplyLayerScale(SBIconView *view) {
     [CATransaction commit];
 }
 static void ITScaleContents(SBIconView *view, BOOL inside) {
-    if (ITNativeScale) return;
+    if (ITNativeScale || ITScale == 1.0) return;
     if (!inside) {
         ITRemoveLayerScale(view);
         ITRemoveSublayerScale(view);
