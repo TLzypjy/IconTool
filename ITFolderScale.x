@@ -682,7 +682,7 @@ static void ITLogDockLayout(id view) {
 // 原样按 100% 铺满，直接交叉淡入就会看到图标突然缩一下。这里让实时视图缩放随系统的
 // crossfade fraction 连续变化：关闭时从 100% 收到 80%，完成瞬间与静态预览贴合；
 // 打开时从 80% 长回 100%，动画结束返回真实文件夹视图时完全一致，不再在收尾时跳一下。
-static char ITCrossAppliedKey, ITCrossBaseKey;
+static char ITCrossAppliedKey, ITCrossBaseKey, ITCrossLastAKey;
 static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fraction) {
     if (!ITDesktopPreview(host)) return;
     UIView *scaling = nil;
@@ -695,12 +695,19 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     }
     const CGFloat span = 1 - 2 * ITPreviewInset;
     CGFloat a = MAX(0.0, MIN(1.0, fraction));
-    CGFloat factor = span + (1 - span) * a;
+    NSNumber *prevNum = objc_getAssociatedObject(host, &ITCrossLastAKey);
+    CGFloat prev = prevNum ? prevNum.doubleValue : -1;
+    objc_setAssociatedObject(host, &ITCrossLastAKey, @(a), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 0.7.55: fraction 递减 = 关闭方向。关闭动画里实时视图本身(图标已被 ITScaleContents 缩到
+    // ITScale)已收到与静态封面相同的大小;再乘 span 会双重缩小(0.7*0.72≈0.5),关闭完成露出
+    // 静态封面就"突然放大一下"。故关闭方向不再额外缩放(只打开方向保留 span 补偿)。
+    BOOL closing = (prev >= 0 && a < prev - 0.001);
+    CGFloat factor = closing ? 1.0 : (span + (1 - span) * a);
     static CGFloat lastLogA = -1;
     if (fabs(a - lastLogA) >= 0.09 || (a <= 0.001 && lastLogA > 0.001) || (a >= 0.999 && lastLogA < 0.999)) {
         lastLogA = a;
-        ITDiagWriteString([NSString stringWithFormat:@"[CROSS] a=%.3f span=%.3f factor=%.3f m11=%.3f base=%.3f scB=%@ scF=%@\n",
-            a, span, factor, scaling.transform.a, baseVal.CGAffineTransformValue.a,
+        ITDiagWriteString([NSString stringWithFormat:@"[CROSS] a=%.3f prev=%.2f closing=%d span=%.3f factor=%.3f m11=%.3f base=%.3f scB=%@ scF=%@\n",
+            a, prev, closing ? 1 : 0, span, factor, scaling.transform.a, baseVal.CGAffineTransformValue.a,
             NSStringFromCGRect(scaling.bounds), NSStringFromCGRect(scaling.frame)]);
     }
     CGAffineTransform target = CGAffineTransformScale(baseVal.CGAffineTransformValue, factor, factor);
@@ -725,8 +732,16 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
 - (void)cleanupAfterFloatyFolderCrossfade {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    CGAffineTransform preT = scaling ? scaling.transform : CGAffineTransformIdentity;
     NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     %orig;
+    // 0.7.55: 系统清理时会把 _crossfadeScalingView.transform 复位成 1.0(330x362 全尺寸);
+    // 若该视图此刻仍可见,这一帧会突然放大。保持清理前的尺寸直到系统把它移除/隐藏。
+    if (scaling && !scaling.hidden && scaling.superview && scaling.window) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        scaling.transform = preT;
+        [CATransaction commit];
+    }
     NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] pre=%@ post=%@\n", pre, post]);
     if (scaling) {
@@ -964,7 +979,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.54] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.55] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
