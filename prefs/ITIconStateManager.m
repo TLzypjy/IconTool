@@ -361,6 +361,18 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSMutableDictionary *next = [self deepMutable:[NSDictionary dictionaryWithContentsOfFile:desiredPath]];
     if (!next) next = [NSMutableDictionary dictionary];
     [next setObject:[pages mutableCopy] forKey:@"iconLists"];
+    // All callers invoke this after writing IconState. Copy Dock from that same
+    // committed state rather than retaining a stale Dock in DesiredIconState.
+    NSDictionary *committed = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    if (![committed[@"iconLists"] isEqual:pages]) {
+        ITDiagLog(@"DESIRED SYNC aborted: committed pages changed");
+        return NO;
+    }
+    id dock = committed[@"buttonBar"];
+    if (dock && ![dock isKindOfClass:NSArray.class]) return NO;
+    if (dock) next[@"buttonBar"] = [self deepMutable:dock];
+    else [next removeObjectForKey:@"buttonBar"];
+    ITDiagLog(@"DOCK SYNC source=committed IconState entries=%@", dock ?: @[]);
     if (pageIDs && [next objectForKey:@"listUniqueIdentifiers"] != nil) {
         [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
     }
@@ -738,7 +750,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
             return NO;
         }
     }
-    if (expected && ![(state[@"buttonBar"] ?: @[]) isEqual:(expected[@"buttonBar"] ?: @[])]) {
+    if (![(state[@"buttonBar"] ?: @[]) isEqual:(cur[@"buttonBar"] ?: @[])]) {
         diag[@"error"] = @"DOCK_CHANGED";
         ITLastSync = [diag copy];
         return NO;
