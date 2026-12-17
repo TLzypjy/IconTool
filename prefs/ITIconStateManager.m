@@ -407,31 +407,26 @@ static NSString *ITDiagStateSummary(NSString *path) {
     return ok;
 }
 
-// 第三个持久化源:SpringBoard 把图标状态也存在 com.apple.springboard 偏好里(CFPreferences)。
-// 磁盘上 IconState/Desired 都换成新布局后 SB 仍打回旧布局,说明它从偏好恢复。
-// 这里把同样的布局写进偏好,并先 dump 现有 iconstate 类键名/大小供诊断。
-+ (void)updateLegacyPrefsIconState:(NSDictionary *)state {
-    if (![state isKindOfClass:NSDictionary.class]) return;
+// 清理 com.apple.springboard 偏好里的旧版 iconState 键。
+// 诊断日志证实:iOS 16 的 SpringBoard 偏好原本没有这个键,是我们 0.7.36 写进去的;
+// SpringBoard 启动后会把它当旧版布局迁移源消费掉并删键,迁移时按默认布局重建 Dock
+// (Safari 固定出现在第二位,末位图标被挤出)。0.7.39 之后真正的打通靠的是
+// IconState.plist + DesiredIconState.plist 双文件,这个遗留键只剩副作用,必须删掉。
++ (void)purgeLegacyPrefsIconState {
     CFStringRef app = CFSTR("com.apple.springboard");
-    CFArrayRef keys = CFPreferencesCopyKeyList(app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (keys) {
-        NSMutableArray *hits = [NSMutableArray array];
-        for (CFIndex i = 0; i < CFArrayGetCount(keys); i++) {
-            NSString *n = (__bridge NSString *)CFArrayGetValueAtIndex(keys, i);
-            if (n && [n.lowercaseString containsString:@"iconstate"]) {
-                id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)n, app));
-                NSData *d = [NSPropertyListSerialization dataWithPropertyList:v format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
-                [hits addObject:[NSString stringWithFormat:@"%@(%@ bytes)", n, d ? @(d.length) : @"?"]];
-            }
-        }
-        ITDiagLog(@"SB PREFS iconstate keys: %@", hits);
-        CFRelease(keys);
-    } else {
-        ITDiagLog(@"SB PREFS key list unavailable (cfprefsd)");
+    CFStringRef key = CFSTR("iconState");
+    CFPropertyListRef v = CFPreferencesCopyAppValue(key, app);
+    if (!v) {
+        ITDiagLog(@"LEGACY CLEAN none");
+        return;
     }
-    CFPreferencesSetAppValue(CFSTR("iconState"), (__bridge CFTypeRef)state, app);
+    CFRelease(v);
+    CFPreferencesSetAppValue(key, NULL, app);
     CFPreferencesAppSynchronize(app);
-    ITDiagLog(@"SB PREFS iconState written (%@ pages)", @(1));
+    CFPropertyListRef after = CFPreferencesCopyAppValue(key, app);
+    BOOL gone = after == NULL;
+    if (after) CFRelease(after);
+    ITDiagLog(@"LEGACY CLEAN removed=%@", gone ? @"YES" : @"NO");
 }
 
 + (NSDictionary *)lastSyncInfo {
@@ -819,8 +814,9 @@ static NSString *ITDiagStateSummary(NSString *path) {
         BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
         diag[@"desiredSynced"] = @(dOk);
         if (!dOk) diag[@"desiredSyncWarning"] = @"DesiredIconState 同步失败,重启后可能被还原";
-        // 第三源:com.apple.springboard 偏好里的 iconState,SB 仍可能从这里恢复。
-        [self updateLegacyPrefsIconState:state];
+        // 第三源:旧版 com.apple.springboard 的 iconState 键。0.7.44 起不再写入并主动清掉,
+        // 否则 SpringBoard 启动时把它当迁移源消费,按默认布局重建 Dock(塞入 Safari)。
+        [self purgeLegacyPrefsIconState];
     }
     if (ok && !plan) {
         // 写回清理后的草稿选择，并清空已执行的待移除记录。

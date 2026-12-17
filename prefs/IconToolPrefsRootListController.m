@@ -311,7 +311,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.43"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.44"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -664,7 +664,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.43\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.44\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {

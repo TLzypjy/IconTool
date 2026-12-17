@@ -112,7 +112,9 @@ static char ITChecked;
 @interface SBIconView : UIView
 - (NSString *)location;
 @end
-static const CGFloat ITPreviewInset = 0.10;
+// 封面安全区留白比例(四边)。0.10 时 5×5 四角小图标仍被封面遮罩切到一点,0.14 给足余量;
+// 缩略图总尺寸维持 13*ITScale=9.1pt 不变,只是把整组格子向中心收拢。
+static const CGFloat ITPreviewInset = 0.14;
 static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static BOOL ITDesktopPreview(UIView *wrapper);
@@ -138,9 +140,10 @@ static BOOL ITInFolder(SBIconView *v) {
 - (NSUInteger)numberOfColumns;
 - (NSUInteger)numberOfRows;
 @end
-static UIImage *ITPreview(UIImage *source) {
+static UIImage *ITPreviewSize(UIImage *source, CGSize size) {
     CGImageRef bitmap = source.CGImage;
     if (!bitmap) return source;
+    if (size.width < 1 || size.height < 1) size = source.size;
     size_t w = CGImageGetWidth(bitmap), h = CGImageGetHeight(bitmap);
     BOOL metrics = [source respondsToSelector:@selector(numberOfColumns)] && [source respondsToSelector:@selector(numberOfRows)];
     NSUInteger cols = metrics ? [source numberOfColumns] : (NSUInteger)grid.x;
@@ -159,11 +162,14 @@ static UIImage *ITPreview(UIImage *source) {
     CGRect (*rectFn)(id, SEL, NSUInteger, id, NSUInteger) = (void *)objc_msgSend;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = s; format.opaque = NO;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:source.size format:format];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
     const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
     __block BOOL valid = YES;
     UIImage *output = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
+        // 所有格子坐标都按源画布(77pt)计算;输出画布尺寸不同时用 CTM 等比映射,
+        // 这样 wrapper 实际 bounds 是 64 还是 77,内容布局比例完全一致。
+        CGContextScaleCTM(ctx.CGContext, size.width / source.size.width, size.height / source.size.height);
         CGFloat cw = w * span / (s * cols), ch = h * span / (s * rows);
         for (NSInteger y = 0; y < (NSInteger)rows; y++) for (NSInteger x = 0; x < (NSInteger)cols; x++) {
             NSUInteger index = (NSUInteger)y * cols + (NSUInteger)x;
@@ -449,14 +455,49 @@ static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
         NSStringFromCGRect(wrapper.superview.frame)];
     ITDiagWriteString(line);
 }
+static char ITTargetKey, ITLayoutSigKey;
+// 输出画布跟随 wrapper 的实际 bounds:系统把 wrapper 布局成 64 还是 77,都按同尺寸出图,
+// 不再依赖 UIImageView 的缩放/裁剪方式;bounds 还没布局(0)时退回源图画布。
+static CGSize ITPreviewTarget(UIView *wrapper, UIImage *source) {
+    CGSize src = source.size, b = wrapper.bounds.size;
+    if (b.width >= 8 && b.height >= 8) {
+        CGFloat side = MIN(b.width, b.height);
+        if (fabs(side - src.width) > 0.5 || fabs(side - src.height) > 0.5) return CGSizeMake(side, side);
+    }
+    return src;
+}
+static void ITLogCoverLayout(UIView *wrapper) {
+    if (![wrapper isKindOfClass:UIImageView.class]) return;
+    NSMutableString *chain = [NSMutableString string];
+    Class folderCls = NSClassFromString(@"SBFolderIconImageView");
+    NSInteger depth = 0;
+    for (UIView *v = wrapper; v && depth < 6; v = v.superview, depth++) {
+        if (chain.length) [chain appendString:@" <- "];
+        [chain appendFormat:@"%@%@ b=%@ f=%@", NSStringFromClass(v.class), v.layer.masksToBounds ? @"[clip]" : @"",
+            NSStringFromCGRect(v.bounds), NSStringFromCGRect(v.frame)];
+        if (v.layer.cornerRadius > 0.01) [chain appendFormat:@" cr=%.1f", v.layer.cornerRadius];
+        if (v.layer.mask) [chain appendFormat:@" mask=%@", NSStringFromClass([v.layer.mask class])];
+        if (folderCls && [v isKindOfClass:folderCls]) break;
+    }
+    UIImageView *iv = (UIImageView *)wrapper;
+    NSString *sig = [NSString stringWithFormat:@"cm=%ld img=%.1fx%.1f@%.0fx %@",
+        (long)iv.contentMode, iv.image.size.width, iv.image.size.height, iv.image.scale, chain];
+    if ([sig isEqual:objc_getAssociatedObject(wrapper, &ITLayoutSigKey)]) return;
+    objc_setAssociatedObject(wrapper, &ITLayoutSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    ITDiagWriteString([NSString stringWithFormat:@"[COVER LAYOUT] %@\n", sig]);
+}
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source) {
     if (onDesktop && last && last == current) return;
     if (!onDesktop && !last) return;
     UIImage *next = source;
     if (onDesktop && source) {
-        BOOL fresh = !(last && source == objc_getAssociatedObject(wrapper, &ITSource));
-        next = fresh ? ITPreview(source) : last;
+        CGSize target = ITPreviewTarget(wrapper, source);
+        NSValue *lastTarget = objc_getAssociatedObject(wrapper, &ITTargetKey);
+        BOOL fresh = !(last && source == objc_getAssociatedObject(wrapper, &ITSource) &&
+                       lastTarget && CGSizeEqualToSize(lastTarget.CGSizeValue, target));
+        next = fresh ? ITPreviewSize(source, target) : last;
         if (fresh) ITDiagLogCover(wrapper, source, next);
+        objc_setAssociatedObject(wrapper, &ITTargetKey, [NSValue valueWithCGSize:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     objc_setAssociatedObject(wrapper, &ITSource, onDesktop ? source : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(wrapper, &ITRendered, onDesktop ? next : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -605,6 +646,7 @@ static void ITLogDockLayout(id view) {
 - (void)layoutSubviews {
     %orig;
     ITUpdatePreview(self);
+    ITLogCoverLayout(self);
 }
 %end
 %end
@@ -756,6 +798,18 @@ static void ITTraceWriter(NSString *tag, NSString *path, BOOL ok) {
 }
 %end
 %end
+// 清掉旧版插件写进 com.apple.springboard 偏好的 iconState 键(详见 ITIconStateManager)。
+// 该键会被 SpringBoard 启动时当迁移源消费并按默认布局重建 Dock(第二位塞 Safari),必须在 SB 读它之前删掉。
+static void ITPurgeLegacyIconStateKey(void) {
+    CFStringRef app = CFSTR("com.apple.springboard");
+    CFStringRef key = CFSTR("iconState");
+    CFPropertyListRef v = CFPreferencesCopyAppValue(key, app);
+    if (!v) return;
+    CFRelease(v);
+    CFPreferencesSetAppValue(key, NULL, app);
+    CFPreferencesAppSynchronize(app);
+    ITDiagWriteString(@"[LEGACY CLEAN] springboard iconState key removed\n");
+}
 static void ITBootDiag(void) {
     ITDiagWriteString(ITPathIdentity(@"SPRINGBOARD BOOT", (const void *)&ITDiagWriteString));
     NSString *dir = @"/var/mobile/Library/SpringBoard";
@@ -793,6 +847,7 @@ static void ITBootDiag(void) {
 %ctor {
     @autoreleasepool {
         ITBootDiag();
+        ITPurgeLegacyIconStateKey();
         // 无条件挂上 IconState 写入追踪:谁打回布局,日志直接给调用栈。
         %init(ITStateTrace);
         ITStartBackupTimer();
@@ -863,9 +918,9 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.43] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.44] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
-            ITScale, (long)grid.x, (long)grid.y]);
+            ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
     }
 }
