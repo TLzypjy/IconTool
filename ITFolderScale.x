@@ -735,22 +735,45 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     %orig;
     ITMatchCrossfadeToPreview(self, fraction);
 }
+static BOOL ITEffectiveVisible(UIView *view) {
+    if (!view || !view.window) return NO;
+    CGFloat alpha = 1.0;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden) return NO;
+        alpha *= v.alpha;
+        if (alpha <= 0.01) return NO;
+        if ([v isKindOfClass:UIWindow.class]) break;
+    }
+    return alpha > 0.5;
+}
+static NSString *ITViewChain(UIView *view) {
+    NSMutableArray *parts = [NSMutableArray array];
+    UIView *v = view;
+    for (int i = 0; i < 4 && v; i++, v = v.superview) {
+        [parts addObject:[NSString stringWithFormat:@"%@(h=%d,a=%.2f)", NSStringFromClass([v class]), v.hidden ? 1 : 0, v.alpha]];
+    }
+    return [parts componentsJoinedByString:@"<-"];
+}
 - (void)cleanupAfterFloatyFolderCrossfade {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     CGAffineTransform preT = scaling ? scaling.transform : CGAffineTransformIdentity;
     NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
-    // 0.7.57: 分数回调靠不判断方向(打开/关闭都以 0->1->0 再清理);改为看桌面文件夹图标本身
-    // 此刻是否可见:关闭清理时图标已显示,打开清理时图标被展开视图盖住/隐藏。
-    BOOL hostHidden = self.hidden;
-    CGFloat hostAlpha = self.alpha;
-    BOOL hostWin = (self.window != nil);
-    NSString *hostState = scaling ? [NSString stringWithFormat:@"sSV=%@ hostHidden=%d hostAlpha=%.2f hostWin=%d hostFrame=%@",
-        scaling.superview ? NSStringFromClass([scaling.superview class]) : @"nil", hostHidden, hostAlpha, hostWin, NSStringFromCGRect(self.frame)] : @"nil";
+    // 0.7.58: 分数回调分不出打开/关闭(两方向都以 0->1->0 收尾再清理)。改为看桌面文件夹图标
+    // 此刻是否真的在屏幕上可见:关闭完成时图标已恢复显示;打开完成时桌面图标层已被展开视图
+    // 隐藏/淡出。可见=关闭→保持清理前尺寸防闪大;不可见=打开→让系统复位 1.0 全尺寸。
+    BOOL hostEffective = ITEffectiveVisible(self);
+    BOOL effAlpha = 1.0;
+    for (UIView *v = self; v; v = v.superview) {
+        effAlpha *= v.alpha;
+        if ([v isKindOfClass:UIWindow.class]) break;
+    }
+    NSString *hostState = [NSString stringWithFormat:@"hostEff=%d hostEffAlpha=%.2f hostChain=%@ scalingChain=%@ selfHidden=%d selfAlpha=%.2f selfWin=%d",
+        hostEffective ? 1 : 0, effAlpha, ITViewChain(self), scaling ? ITViewChain(scaling) : @"nil",
+        self.hidden ? 1 : 0, self.alpha, self.window != nil ? 1 : 0];
     %orig;
-    BOOL hostVisible = (!hostHidden && hostAlpha > 0.5 && hostWin);
     BOOL restored = NO;
-    if (hostVisible && scaling && !scaling.hidden && scaling.superview && scaling.window) {
+    if (hostEffective && scaling && !scaling.hidden && scaling.superview && scaling.window) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         scaling.transform = preT;
         [CATransaction commit];
@@ -758,7 +781,7 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     }
     objc_setAssociatedObject(self, &ITCrossClosingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
-    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] hostVisible=%d restored=%d %@ pre=%@ post=%@\n", hostVisible ? 1 : 0, restored ? 1 : 0, hostState, pre, post]);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] restored=%d %@ pre=%@ post=%@\n", restored ? 1 : 0, hostState, pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -994,7 +1017,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.57] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.58] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
