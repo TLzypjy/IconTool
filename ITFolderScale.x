@@ -297,6 +297,13 @@ static void ITScaleContents(SBIconView *view, BOOL inside) {
 static BOOL ITNeedsScale(SBIconView *view) {
     return ITZoomFresh(view) || ITInFolder(view);
 }
+static char ITZoomDbgKey;
+static NSString *ITLayerScaleStr(SBIconView *view) {
+    NSString *loc = [view respondsToSelector:@selector(location)] ? (view.location ?: @"nil") : @"?";
+    return [NSString stringWithFormat:@"loc=%@ layer=%.3f sub=%.3f frame=%.1f,%.1f,%.1fx%.1f",
+            loc, view.layer.transform.m11, view.layer.sublayerTransform.m11,
+            view.frame.origin.x, view.frame.origin.y, view.frame.size.width, view.frame.size.height];
+}
 %group ITInnerZoom
 %hook _SBInnerFolderIconZoomAnimator
 // 动画准备和逐帧更新都可能读取封面小图标坐标；整个过程中都按预览后的落点计算，
@@ -324,6 +331,10 @@ static BOOL ITNeedsScale(SBIconView *view) {
         }
         objc_setAssociatedObject(view, &ITZoomStamp, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ITScaleContents(view, YES);
+        if (!objc_getAssociatedObject(view, &ITZoomDbgKey)) {
+            objc_setAssociatedObject(view, &ITZoomDbgKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ITDiagWriteString([NSString stringWithFormat:@"[ZOOMCALC] icon=%@ %@\n", NSStringFromClass([icon class]), ITLayerScaleStr(view)]);
+        }
         if (!objc_getAssociatedObject(self, &ITZoomTimer)) {
             objc_setAssociatedObject(self, &ITZoomTimer, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             NSHashTable *watched = views;
@@ -340,7 +351,12 @@ static BOOL ITNeedsScale(SBIconView *view) {
 }
 - (void)_cleanupAnimation {
     NSHashTable *views = objc_getAssociatedObject(self, &ITZoomViews);
+    NSArray *preViews = views.allObjects;
+    ITDiagWriteString([NSString stringWithFormat:@"[ZOOMCLEAN] before n=%lu %@\n",
+        (unsigned long)preViews.count, preViews.count ? ITLayerScaleStr(preViews.firstObject) : @"-"]);
     %orig;
+    ITDiagWriteString([NSString stringWithFormat:@"[ZOOMCLEAN] after n=%lu %@\n",
+        (unsigned long)preViews.count, preViews.count ? ITLayerScaleStr(preViews.firstObject) : @"-"]);
     for (SBIconView *view in views.allObjects) {
         if (objc_getAssociatedObject(view, &ITZoomOwner) != views) continue;
         objc_setAssociatedObject(view, &ITZoomOwner, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -680,6 +696,13 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     const CGFloat span = 1 - 2 * ITPreviewInset;
     CGFloat a = MAX(0.0, MIN(1.0, fraction));
     CGFloat factor = span + (1 - span) * a;
+    static CGFloat lastLogA = -1;
+    if (fabs(a - lastLogA) >= 0.09 || (a <= 0.001 && lastLogA > 0.001) || (a >= 0.999 && lastLogA < 0.999)) {
+        lastLogA = a;
+        ITDiagWriteString([NSString stringWithFormat:@"[CROSS] a=%.3f span=%.3f factor=%.3f m11=%.3f base=%.3f scB=%@ scF=%@\n",
+            a, span, factor, scaling.transform.m11, baseVal.CGAffineTransformValue.a,
+            NSStringFromCGRect(scaling.bounds), NSStringFromCGRect(scaling.frame)]);
+    }
     CGAffineTransform target = CGAffineTransformScale(baseVal.CGAffineTransformValue, factor, factor);
     NSValue *applied = objc_getAssociatedObject(scaling, &ITCrossAppliedKey);
     if (applied && CGAffineTransformEqualToTransform(target, applied.CGAffineTransformValue) &&
@@ -702,7 +725,10 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
 - (void)cleanupAfterFloatyFolderCrossfade {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.m11, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     %orig;
+    NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.m11, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] pre=%@ post=%@\n", pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -938,7 +964,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.53] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.54] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
