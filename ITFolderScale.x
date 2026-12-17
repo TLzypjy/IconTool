@@ -593,6 +593,8 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
 %end
 %end
 #import "prefs/ITSnapshots.h"
+#include <execinfo.h>
+#include <dlfcn.h>
 static dispatch_source_t ITBackupTimer;
 static void ITStartBackupTimer(void) {
     dispatch_queue_t queue = dispatch_queue_create("com.ishii.icontool.backup", DISPATCH_QUEUE_SERIAL);
@@ -639,6 +641,43 @@ static NSString *ITDiagStateText(NSString *title, NSString *path) {
     }
     return s;
 }
+// 记录写 IconState 的调用方:逐帧给出镜像名+偏移,直接点名是 SpringBoard 本体还是某个插件在打回布局。
+static void ITTraceWriter(NSString *tag, NSString *path, BOOL ok) {
+    NSMutableString *s = [NSMutableString stringWithFormat:@"[WRITE %@] %@ ok=%@ thread=%@\n",
+                          tag, [path lastPathComponent], ok ? @"YES" : @"NO", [NSThread currentThread]];
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    for (int i = 0; i < n; i++) {
+        Dl_info info;
+        if (dladdr(frames[i], &info) && info.dli_fname) {
+            const char *slash = strrchr(info.dli_fname, '/');
+            [s appendFormat:@"    #%d %s+0x%lx\n", i, slash ? slash + 1 : info.dli_fname,
+             (unsigned long)((uintptr_t)frames[i] - (uintptr_t)info.dli_fbase)];
+        }
+    }
+    ITDiagWriteString(s);
+}
+%group ITStateTrace
+%hook NSDictionary
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)flag {
+    BOOL ok = %orig;
+    if ([path containsString:@"IconState.plist"]) ITTraceWriter(@"NSDictionary", path, ok);
+    return ok;
+}
+%end
+%hook NSData
+- (BOOL)writeToFile:(NSString *)path atomically:(BOOL)flag {
+    BOOL ok = %orig;
+    if ([path containsString:@"IconState.plist"]) ITTraceWriter(@"NSData", path, ok);
+    return ok;
+}
+- (BOOL)writeToFile:(NSString *)path options:(NSDataWritingOptions)opts error:(NSError **)error {
+    BOOL ok = %orig;
+    if ([path containsString:@"IconState.plist"]) ITTraceWriter(@"NSDataOpt", path, ok);
+    return ok;
+}
+%end
+%end
 static void ITBootDiag(void) {
     NSString *dir = @"/var/mobile/Library/SpringBoard";
     NSString *path = [dir stringByAppendingPathComponent:@"IconState.plist"];
@@ -660,6 +699,9 @@ static void ITBootDiag(void) {
         for (NSArray *pg in st[@"iconLists"]) for (id e in pg) if ([e isKindOfClass:NSDictionary.class] && (e[@"iconLists"] || e[@"iconList"])) folders++;
         [s appendFormat:@"\n    %@ (%@ bytes, folders=%lu)", k, d ? @(d.length) : @"?", (unsigned long)folders];
     }
+    // 记录当前设置网格:页容量合法性要以它为准(tweak 应用的就是这份值)。
+    ITGrid g = ITReadGrid([NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"] ?: @{});
+    [s appendFormat:@"\n[GRID] x=%ld y=%ld percent=%ld capacity=%ld", (long)g.x, (long)g.y, (long)g.percent, (long)(g.x * g.y)];
     [s appendString:@"\n"];
     ITDiagWriteString(s);
     // SB 启动约 2 秒后会写回内部布局覆盖外部修改;延迟再拍一次抓现行。
@@ -671,6 +713,8 @@ static void ITBootDiag(void) {
 %ctor {
     @autoreleasepool {
         ITBootDiag();
+        // 无条件挂上 IconState 写入追踪:谁打回布局,日志直接给调用栈。
+        %init(ITStateTrace);
         ITStartBackupTimer();
         NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
         grid = ITReadGrid(prefs);

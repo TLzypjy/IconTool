@@ -474,7 +474,10 @@ static NSString *ITDiagStateSummary(NSString *path) {
             // 旧版没有同步基线，首次差异须确认。缺失的条目可能是新建草稿。
             if (d && ![d isEqual:p]) conflict = YES;
         } else if (b && !d && [p isEqual:b]) {
-            pick = nil;
+            // 桌面上该文件夹消失了。正常情况是用户在桌面手动删掉;但 SB 把写入的布局
+            // 打回时同样造成这个表象 —— 静默删除会把用户配置一起吃掉(0.7.37 真机复现:
+            // 进设置时文件夹先显示、随后被这次同步清空)。改为冲突让用户决定去留。
+            conflict = YES;
         } else if (b && p && d) {
             NSMutableDictionary *result = [p mutableCopy];
             for (NSString *field in @[@"name",@"apps"]) {
@@ -503,6 +506,22 @@ static NSString *ITDiagStateSummary(NSString *path) {
     next[@"folders"] = merged; next[@"desktopBaseline"] = live;
     if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:old] || ![[NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]] isEqual:state]) return @"布局正在变化，请重试";
     return [next writeToFile:path atomically:YES] ? nil : @"同步记录保存失败";
+}
+
+// 与 tweak 端 ITReadGrid 同源:设置里的 X列×Y行(或旧 folderPageSize)就是 tweak 原样
+// 应用到 SpringBoard 网格配置的值,乘积即 SB 启动校验布局时的每页真实上限。
+// 设置里完全没有行列键时返回 0,由调用方退回按现有页面占用推断。
++ (NSUInteger)iconGridCapacity {
+    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
+    if (!p || !(p[@"folderX"] || p[@"folderY"] || p[@"folderPageSize"])) return 0;
+    NSInteger old = [p[@"folderPageSize"] isKindOfClass:NSNumber.class] ? [p[@"folderPageSize"] integerValue] : 0;
+    if (old < 1 || old > 36) old = 9;
+    NSInteger cols = 3, rows = 3;
+    for (NSInteger i = 1; i <= 8; i++) if (old % i == 0 && old / i <= 8 && i >= old / i) { cols = i; rows = old / i; break; }
+    NSInteger x = [p[@"folderX"] isKindOfClass:NSNumber.class] ? [p[@"folderX"] integerValue] : cols;
+    NSInteger y = [p[@"folderY"] isKindOfClass:NSNumber.class] ? [p[@"folderY"] integerValue] : rows;
+    if (x < 1 || x > 8 || y < 1 || y > 8) return 0;
+    return (NSUInteger)(x * y);
 }
 
 + (BOOL)syncFoldersToIconState {
@@ -545,16 +564,19 @@ static NSString *ITDiagStateSummary(NSString *path) {
             return NO;
         }
     }
-    NSUInteger pageCapacity = 0;
-    // 桌面页容量必须匹配 SpringBoard 实际 grid:用户可能装了 4×4 等行列布局插件。
-    // 硬编码 4×6 会写出每页超过实际容量的非法布局,SB 启动校验失败即恢复旧布局覆盖写入
-    // (诊断日志证实:pageSlotsUsed=22 而 4×4 grid 上限 16)。从现有布局各页最大占用推断,
-    // 推断值永远 ≤ 真实容量,保证写入布局合法。
-    for (NSArray *page in cur[@"iconLists"]) {
-        NSUInteger s = [self occupiedSlots:page];
-        if (s != NSNotFound && s > pageCapacity) pageCapacity = s;
+    NSUInteger pageCapacity = [self iconGridCapacity];
+    if (pageCapacity >= 1) {
+        // 权威来源:tweak 就是把这份 X列×Y行 应用到 SB 网格的,乘积 = SB 校验的真实上限。
+        diag[@"capacitySource"] = @"grid";
+    } else {
+        // 设置里没有行列键才退回按现有页面占用推断。
+        for (NSArray *page in cur[@"iconLists"]) {
+            NSUInteger s = [self occupiedSlots:page];
+            if (s != NSNotFound && s > pageCapacity) pageCapacity = s;
+        }
+        if (pageCapacity < 1) pageCapacity = 4 * 6;
+        diag[@"capacitySource"] = @"inferred";
     }
-    if (pageCapacity < 1) pageCapacity = 4 * 6;
     diag[@"inferredPageCapacity"] = @(pageCapacity);
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
@@ -1025,7 +1047,9 @@ static NSString *ITDiagStateSummary(NSString *path) {
         ITDiagLog(@"  cfg id=%@ name=%@ apps=%lu", f[@"id"] ?: @"?", f[@"name"] ?: @"?", (unsigned long)[f[@"apps"] count]);
     }
 
-    NSString *problem = [self pullDesktop:0];
+    // 应用前只刷新基线、绝不改文件夹配置(mode 1):SB 把写入布局打回后,mode 0 的
+    // 桌面差异同步会把刚配好的文件夹当成"用户在桌面删除了"而从配置里删掉。
+    NSString *problem = [self pullDesktop:1];
     if (problem) [result setObject:problem forKey:@"pullWarning"];
     ITDiagLog(@"pullDesktop(0)=%@", problem ?: @"OK");
     BOOL ok = [self syncFoldersToIconState];

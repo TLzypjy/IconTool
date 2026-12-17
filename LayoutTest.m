@@ -72,11 +72,10 @@ int main(void) { @autoreleasepool {
     first[@"iconLists"] = @[@[pool[1]],@[pool[0]]];
     page[0] = first; [page removeObjectAtIndex:1]; lists[4] = page; live[@"iconLists"] = lists;
     assert([live writeToFile:path atomically:YES]);
-    assert(![LayoutTest pullDesktop:0]);
+    // 桌面上整个文件夹消失(用户手动删除或 SB 打回)现在按冲突处理,不再静默删除插件配置。
+    assert([[LayoutTest pullDesktop:0] isEqual:@"CONFLICT"]);
     NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithContentsOfFile:prefs];
-    NSArray *expected = @[pool[1],pool[0]];
-    assert([draft[@"folders"] count]==29 && [draft[@"folders"][0][@"apps"] isEqual:expected]);
-    assert([draft[@"folders"][0][@"name"] isEqual:@"新名字"]);
+    assert([draft[@"folders"] count]==30 && [draft[@"folders"][0][@"name"] isEqual:@"F1"]);
     NSMutableArray *rows = [draft[@"folders"] mutableCopy];
     NSMutableDictionary *edit = [rows[0] mutableCopy]; edit[@"name"] = @"草稿"; rows[0] = edit;
     [rows addObject:@{@"id":@"draft",@"name":@"新建",@"apps":@[]}]; draft[@"folders"] = rows;
