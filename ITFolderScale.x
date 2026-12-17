@@ -117,6 +117,8 @@ static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static BOOL ITDesktopPreview(UIView *wrapper);
 static char ITSource, ITRendered, ITUpdating;
+static void ITDiagWriteString(NSString *s);
+
 
 static BOOL ITInFolder(SBIconView *v) {
     // 预加载和复用时 location 可能滞后，以最近的实际容器为准。
@@ -422,12 +424,39 @@ static BOOL ITDesktopPreview(UIView *wrapper) {
     }
     return onDesktop;
 }
+static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
+    size_t w = 0, h = 0;
+    if (source.CGImage) { w = CGImageGetWidth(source.CGImage); h = CGImageGetHeight(source.CGImage); }
+    BOOL metrics = [source respondsToSelector:@selector(numberOfColumns)] && [source respondsToSelector:@selector(numberOfRows)];
+    NSUInteger cols = metrics ? [source numberOfColumns] : 0, rows = metrics ? [source numberOfRows] : 0;
+    NSUInteger cells = [source respondsToSelector:@selector(numberOfCells)] ? [source numberOfCells] : 0;
+    id layout = [source respondsToSelector:@selector(listLayout)] ? [source listLayout] : nil;
+    SEL rectSel = NSSelectorFromString(@"rectAtIndex:inLayout:maxCount:");
+    BOOL native = layout && [[source class] respondsToSelector:rectSel];
+    CGRect r0 = CGRectZero;
+    if (native) {
+        CGRect (*fn)(id, SEL, NSUInteger, id, NSUInteger) = (void *)objc_msgSend;
+        r0 = fn([source class], rectSel, 0, layout, MAX(cells, (NSUInteger)1));
+    }
+    NSString *line = [NSString stringWithFormat:
+        @"[COVER] grid=%ldx%ld scale=%.2f src=%@ srcSize=%.1fx%.1f@%.0fx px=%zux%zu cols=%lu rows=%lu cells=%lu layout=%@ native=%d r0=%@ outSame=%d wrapper=%@ frame=%@ bounds=%@ parent=%@ pframe=%@\n",
+        (long)grid.x, (long)grid.y, ITScale, NSStringFromClass([source class]),
+        source.size.width, source.size.height, source.scale, w, h,
+        (unsigned long)cols, (unsigned long)rows, (unsigned long)cells,
+        layout ? NSStringFromClass([layout class]) : @"nil", native, NSStringFromCGRect(r0),
+        result == source, NSStringFromClass([wrapper class]), NSStringFromCGRect(wrapper.frame),
+        NSStringFromCGRect(wrapper.bounds), NSStringFromClass(wrapper.superview.class),
+        NSStringFromCGRect(wrapper.superview.frame)];
+    ITDiagWriteString(line);
+}
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source) {
     if (onDesktop && last && last == current) return;
     if (!onDesktop && !last) return;
     UIImage *next = source;
     if (onDesktop && source) {
-        next = last && source == objc_getAssociatedObject(wrapper, &ITSource) ? last : ITPreview(source);
+        BOOL fresh = !(last && source == objc_getAssociatedObject(wrapper, &ITSource));
+        next = fresh ? ITPreview(source) : last;
+        if (fresh) ITDiagLogCover(wrapper, source, next);
     }
     objc_setAssociatedObject(wrapper, &ITSource, onDesktop ? source : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(wrapper, &ITRendered, onDesktop ? next : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -518,6 +547,7 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
 @interface SBIconListView : UIView
 - (BOOL)usesGlassGroup;
 - (void)setUsesGlassGroup:(BOOL)flag;
+- (NSArray *)icons;
 @end
 static BOOL ITGlassFolderList(UIView *view) {
     if ([view isKindOfClass:ITFolderList]) return YES;
@@ -533,6 +563,36 @@ static BOOL ITGlassFolderList(UIView *view) {
 - (void)setUsesGlassGroup:(BOOL)flag {
     if (ITGlassFolderList(self)) flag = NO;
     %orig;
+}
+%end
+%end
+static void ITLogDockLayout(UIView *view) {
+    if (![view respondsToSelector:@selector(icons)]) return;
+    NSArray *icons = ((NSArray *(*)(id, SEL))objc_msgSend)(view, @selector(icons));
+    if (![icons isKindOfClass:NSArray.class]) return;
+    NSMutableArray *ids = [NSMutableArray array];
+    for (id icon in icons) {
+        NSString *bid = nil;
+        for (NSString *selName in @[@"applicationBundleIdentifier", @"displayIdentifier", @"bundleIdentifier"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([icon respondsToSelector:sel]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(icon, sel);
+                if ([v isKindOfClass:NSString.class] && [v length]) { bid = v; break; }
+            }
+        }
+        [ids addObject:bid ?: NSStringFromClass([icon class])];
+    }
+    static NSString *last = nil;
+    NSString *sig = [ids componentsJoinedByString:@","];
+    if (last && [last isEqualToString:sig]) return;
+    last = sig;
+    ITDiagWriteString([NSString stringWithFormat:@"[DOCK UI] count=%lu ids=%@\n", (unsigned long)icons.count, sig]);
+}
+%group ITDockDiag
+%hook SBDockIconListView
+- (void)layoutSubviews {
+    %orig;
+    ITLogDockLayout(self);
 }
 %end
 %end
@@ -802,6 +862,10 @@ static void ITBootDiag(void) {
         if (cover && [cover instancesRespondToSelector:@selector(prepareToCrossfadeWithFloatyFolderView:allowFolderInteraction:)]) {
             %init(ITFolderCrossfade);
         }
+        if (ITDockList) %init(ITDockDiag);
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.43] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld\n",
+            NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
+            ITScale, (long)grid.x, (long)grid.y]);
         %init;
     }
 }

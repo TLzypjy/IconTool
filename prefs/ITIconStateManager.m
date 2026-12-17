@@ -1071,7 +1071,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSArray *cfg = [ITPrefsManager folders];
     ITDiagLog(@"CONFIG folders=%lu", (unsigned long)cfg.count);
     for (NSDictionary *f in cfg) {
-        ITDiagLog(@"  cfg id=%@ name=%@ apps=%lu", f[@"id"] ?: @"?", f[@"name"] ?: @"?", (unsigned long)[f[@"apps"] count]);
+        ITDiagLog(@"  cfg id=%@ name=%@ apps=%lu list=%@", f[@"id"] ?: @"?", f[@"name"] ?: @"?", (unsigned long)[f[@"apps"] count], f[@"apps"] ?: @[]);
     }
 
     // 应用前只刷新基线、绝不改文件夹配置(mode 1):SB 把写入布局打回后,mode 0 的
