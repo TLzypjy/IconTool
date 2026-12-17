@@ -384,7 +384,7 @@ static BOOL ITBareThreeKeyEntry(id e) {
         if ([bid isEqualToString:@"com.apple.mobilesafari"])
             ITDiagLog(@"SAFARI ENTRY original=%@ originalKeys=%@ sample=%@ sampleKeys=%@ built=%@",
                       original ? NSStringFromClass([original class]) : @"nil",
-                      (original && [original isKindOfClass:NSDictionary.class]) ? [[original.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] : @"-",
+                      (original && [original isKindOfClass:NSDictionary.class]) ? [[[(NSDictionary *)original allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] : @"-",
                       sampleBid ?: @"nil",
                       [[sample.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] ?: @"",
                       [[built.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]);
