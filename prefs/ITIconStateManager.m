@@ -326,17 +326,19 @@ static BOOL ITBareThreeKeyEntry(id e) {
     // 仍被补回 Dock)。改为复制同一批/表里一个真实字典条目的完整字段,再替换其中的 id/名称。
     NSDictionary *sample = nil; NSString *sampleBid = nil;
     for (NSString *b in bids) {
+        if ([b isEqualToString:@"com.apple.mobilesafari"]) continue;
         id e = [entryMap objectForKey:b];
         if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length &&
-            !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
+            !ITBareThreeKeyEntry(e) && !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
             sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
         }
     }
     if (!sample) {
         for (NSString *k in entryMap) {
+            if ([k isEqualToString:@"com.apple.mobilesafari"]) continue;
             id e = [entryMap objectForKey:k];
             if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length &&
-                !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
+                !ITBareThreeKeyEntry(e) && !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
                 sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
             }
         }
@@ -344,7 +346,10 @@ static BOOL ITBareThreeKeyEntry(id e) {
     NSMutableArray *entries = [NSMutableArray array];
     for (NSString *bid in bids) {
         id original = [entryMap objectForKey:bid];
-        if ([original isKindOfClass:NSDictionary.class] && ![self isFolderEntry:original] && !ITBareThreeKeyEntry(original)) {
+        // 0.7.53: Safari 无论原条目是什么(旧三键兜底/备份里的旧字典)都强制用真实条目模板重建。
+        // 0.7.52 一键整理时 Safari 的 original 是非三键字典被直接沿用,SpringBoard 仍丢它并补回 Dock。
+        BOOL forceSafari = [bid isEqualToString:@"com.apple.mobilesafari"];
+        if (!forceSafari && [original isKindOfClass:NSDictionary.class] && ![self isFolderEntry:original] && !ITBareThreeKeyEntry(original)) {
             [entries addObject:original];
             continue;
         }
@@ -381,13 +386,21 @@ static BOOL ITBareThreeKeyEntry(id e) {
             if (built[@"displayName"]) built[@"displayName"] = display;
         }
         [entries addObject:built];
-        if ([bid isEqualToString:@"com.apple.mobilesafari"])
+        if ([bid isEqualToString:@"com.apple.mobilesafari"]) {
             ITDiagLog(@"SAFARI ENTRY original=%@ originalKeys=%@ sample=%@ sampleKeys=%@ built=%@",
                       original ? NSStringFromClass([original class]) : @"nil",
                       (original && [original isKindOfClass:NSDictionary.class]) ? [[[(NSDictionary *)original allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] : @"-",
                       sampleBid ?: @"nil",
                       [[sample.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] ?: @"",
                       [[built.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]);
+            // 现场数据:原条目/模板/生成条目的完整内容,方便确认字段差异。
+            NSString *od = original ? [NSString stringWithFormat:@"%@", original] : @"nil";
+            NSString *sd = sample ? [NSString stringWithFormat:@"%@", sample] : @"nil";
+            NSString *bd = [NSString stringWithFormat:@"%@", built];
+            ITDiagLog(@"SAFARI RAW original=%@", od.length > 1800 ? [od substringToIndex:1800] : od);
+            ITDiagLog(@"SAFARI RAW sample=%@", sd.length > 1800 ? [sd substringToIndex:1800] : sd);
+            ITDiagLog(@"SAFARI RAW built=%@", bd.length > 1800 ? [bd substringToIndex:1800] : bd);
+        }
     }
 
     // listType 值:优先照抄真机模板(有的版本是数字),否则用 "folder"。
