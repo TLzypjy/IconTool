@@ -508,22 +508,6 @@ static NSString *ITDiagStateSummary(NSString *path) {
     return [next writeToFile:path atomically:YES] ? nil : @"同步记录保存失败";
 }
 
-// 与 tweak 端 ITReadGrid 同源:设置里的 X列×Y行(或旧 folderPageSize)就是 tweak 原样
-// 应用到 SpringBoard 网格配置的值,乘积即 SB 启动校验布局时的每页真实上限。
-// 设置里完全没有行列键时返回 0,由调用方退回按现有页面占用推断。
-+ (NSUInteger)iconGridCapacity {
-    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.ishii.icontool.plist"];
-    if (!p || !(p[@"folderX"] || p[@"folderY"] || p[@"folderPageSize"])) return 0;
-    NSInteger old = [p[@"folderPageSize"] isKindOfClass:NSNumber.class] ? [p[@"folderPageSize"] integerValue] : 0;
-    if (old < 1 || old > 36) old = 9;
-    NSInteger cols = 3, rows = 3;
-    for (NSInteger i = 1; i <= 8; i++) if (old % i == 0 && old / i <= 8 && i >= old / i) { cols = i; rows = old / i; break; }
-    NSInteger x = [p[@"folderX"] isKindOfClass:NSNumber.class] ? [p[@"folderX"] integerValue] : cols;
-    NSInteger y = [p[@"folderY"] isKindOfClass:NSNumber.class] ? [p[@"folderY"] integerValue] : rows;
-    if (x < 1 || x > 8 || y < 1 || y > 8) return 0;
-    return (NSUInteger)(x * y);
-}
-
 + (BOOL)syncFoldersToIconState {
     return [self syncExpected:nil plan:nil];
 }
@@ -549,7 +533,11 @@ static NSString *ITDiagStateSummary(NSString *path) {
     // 干净原始状态(备份)只用于取模板/条目结构与应急恢复。
     NSDictionary *clean = [NSDictionary dictionaryWithContentsOfFile:bak];
     NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:path];
-    if (expected && ![cur isEqual:expected]) return NO;
+    if (expected && ![cur isEqual:expected]) {
+        diag[@"error"] = @"LAYOUT_CHANGED_BEFORE_WRITE";
+        ITLastSync = [diag copy];
+        return NO;
+    }
     NSMutableDictionary *state = [self deepMutable:cur];
     NSMutableArray *pages = [state objectForKey:@"iconLists"];
     if (![pages isKindOfClass:[NSMutableArray class]]) {
@@ -564,19 +552,14 @@ static NSString *ITDiagStateSummary(NSString *path) {
             return NO;
         }
     }
-    NSUInteger pageCapacity = [self iconGridCapacity];
-    if (pageCapacity >= 1) {
-        // 权威来源:tweak 就是把这份 X列×Y行 应用到 SB 网格的,乘积 = SB 校验的真实上限。
-        diag[@"capacitySource"] = @"grid";
-    } else {
-        // 设置里没有行列键才退回按现有页面占用推断。
-        for (NSArray *page in cur[@"iconLists"]) {
-            NSUInteger s = [self occupiedSlots:page];
-            if (s != NSNotFound && s > pageCapacity) pageCapacity = s;
-        }
-        if (pageCapacity < 1) pageCapacity = 4 * 6;
-        diag[@"capacitySource"] = @"inferred";
+    // Root pages and open-folder pages have independent capacities. Preserve the
+    // observed root-page capacity; this is a packing heuristic, not a runtime grid metric.
+    NSUInteger pageCapacity = 24;
+    for (NSArray *page in cur[@"iconLists"]) {
+        NSUInteger slots = [self occupiedSlots:page];
+        if (slots != NSNotFound) pageCapacity = MAX(pageCapacity, slots);
     }
+    diag[@"capacitySource"] = @"rootObservedFallback24";
     diag[@"inferredPageCapacity"] = @(pageCapacity);
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
@@ -658,7 +641,11 @@ static NSString *ITDiagStateSummary(NSString *path) {
     // 整理时只移动实际入选的应用，原文件夹中未参与的条目保留。
     NSUInteger stripped = expected ? 0 : [self stripFoldersWithIDs:managed fromPages:pages];
     NSCountedSet *moved = [self scanState:state selected:allSelected detach:YES];
-    if (!moved) return NO;
+    if (!moved) {
+        diag[@"error"] = @"DETACH_UNKNOWN_CONTAINER";
+        ITLastSync = [diag copy];
+        return NO;
+    }
     NSUInteger removed = 0;
     for (NSString *bid in moved) removed += [moved countForObject:bid];
     // 文件夹移除后释放的应用如果挤满原页，按空位规则安置。
@@ -666,7 +653,14 @@ static NSString *ITDiagStateSummary(NSString *path) {
     for (NSMutableArray *page in pages) {
         while ([self occupiedSlots:page] != NSNotFound && [self occupiedSlots:page] > pageCapacity) {
             id last = page.lastObject;
-            if (!last || ![self bundleIDOfEntry:last] || [self isFolderEntry:last]) return NO;
+            if (!last || ![self bundleIDOfEntry:last] || [self isFolderEntry:last]) {
+                diag[@"error"] = @"ROOT_OVERFLOW_NON_APP_TAIL";
+                diag[@"pageCapacity"] = @(pageCapacity);
+                diag[@"pageIndex"] = @([pages indexOfObjectIdenticalTo:page]);
+                diag[@"occupiedSlots"] = @([self occupiedSlots:page]);
+                ITLastSync = [diag copy];
+                return NO;
+            }
             [overflow insertObject:last atIndex:0];
             [page removeLastObject];
         }
@@ -744,7 +738,11 @@ static NSString *ITDiagStateSummary(NSString *path) {
             return NO;
         }
     }
-    if (expected && ![(state[@"buttonBar"] ?: @[]) isEqual:(expected[@"buttonBar"] ?: @[])]) return NO;
+    if (expected && ![(state[@"buttonBar"] ?: @[]) isEqual:(expected[@"buttonBar"] ?: @[])]) {
+        diag[@"error"] = @"DOCK_CHANGED";
+        ITLastSync = [diag copy];
+        return NO;
+    }
     if (plan) {
         NSUInteger actualCount = 0;
         for (NSArray *page in pages) {
@@ -1040,6 +1038,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     NSString *path = [self iconStatePath];
     ITDiagLog(@"=== APPLY BEGIN path=%@ ===", path);
+    ITDiagLog(@"%@", ITPathIdentity(@"PREFS BEFORE APPLY", (const void *)&ITDiagLog));
     ITDiagLog(@"BEFORE WRITE:\n%@", ITDiagStateSummary(path));
     NSArray *cfg = [ITPrefsManager folders];
     ITDiagLog(@"CONFIG folders=%lu", (unsigned long)cfg.count);
@@ -1051,7 +1050,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
     // 桌面差异同步会把刚配好的文件夹当成"用户在桌面删除了"而从配置里删掉。
     NSString *problem = [self pullDesktop:1];
     if (problem) [result setObject:problem forKey:@"pullWarning"];
-    ITDiagLog(@"pullDesktop(0)=%@", problem ?: @"OK");
+    ITDiagLog(@"pullDesktop(1)=%@", problem ?: @"OK");
     BOOL ok = [self syncFoldersToIconState];
     ITDiagLog(@"syncFoldersToIconState=%@ diag=%@", ok ? @"YES" : @"NO", [self lastSyncInfo]);
     if (ok) {
@@ -1060,7 +1059,9 @@ static NSString *ITDiagStateSummary(NSString *path) {
     }
     [result setObject:@(ok) forKey:@"sync"];
     [result addEntriesFromDictionary:[self lastSyncInfo]];
+    if (!ok && !result[@"error"]) result[@"error"] = @"SYNC_FAILED_WITHOUT_DETAIL";
     ITDiagLog(@"AFTER WRITE:\n%@", ITDiagStateSummary(path));
+    ITDiagLog(@"%@", ITPathIdentity(@"PREFS AFTER APPLY", (const void *)&ITDiagLog));
 
     if (ok) {
         NSString *restartErr = [self restartSpringBoardOnce];

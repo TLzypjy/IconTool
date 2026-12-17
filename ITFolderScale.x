@@ -679,6 +679,7 @@ static void ITTraceWriter(NSString *tag, NSString *path, BOOL ok) {
 %end
 %end
 static void ITBootDiag(void) {
+    ITDiagWriteString(ITPathIdentity(@"SPRINGBOARD BOOT", (const void *)&ITDiagWriteString));
     NSString *dir = @"/var/mobile/Library/SpringBoard";
     NSString *path = [dir stringByAppendingPathComponent:@"IconState.plist"];
     NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"MM-dd HH:mm:ss";
@@ -708,6 +709,7 @@ static void ITBootDiag(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         NSString *t = [[ITDiagStateText(@"SPRINGBOARD +2s", path) mutableCopy] stringByAppendingString:@"\n"];
         ITDiagWriteString(t);
+        ITDiagWriteString(ITPathIdentity(@"SPRINGBOARD +2s", (const void *)&ITDiagWriteString));
     });
 }
 %ctor {
