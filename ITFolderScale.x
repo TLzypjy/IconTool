@@ -740,18 +740,25 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     CGAffineTransform preT = scaling ? scaling.transform : CGAffineTransformIdentity;
     NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    // 0.7.57: 分数回调靠不判断方向(打开/关闭都以 0->1->0 再清理);改为看桌面文件夹图标本身
+    // 此刻是否可见:关闭清理时图标已显示,打开清理时图标被展开视图盖住/隐藏。
+    BOOL hostHidden = self.hidden;
+    CGFloat hostAlpha = self.alpha;
+    BOOL hostWin = (self.window != nil);
+    NSString *hostState = scaling ? [NSString stringWithFormat:@"sSV=%@ hostHidden=%d hostAlpha=%.2f hostWin=%d hostFrame=%@",
+        scaling.superview ? NSStringFromClass([scaling.superview class]) : @"nil", hostHidden, hostAlpha, hostWin, NSStringFromCGRect(self.frame)] : @"nil";
     %orig;
-    // 0.7.56: 只有"关闭完成"才保持清理前尺寸。打开完成时系统把 transform 复位成 1.0
-    // 正是展开后的正常全尺寸;0.7.55 无条件复原会让展开的文件夹内容缩成 46pt 一小团。
-    BOOL wasClosing = [objc_getAssociatedObject(self, &ITCrossClosingKey) boolValue];
-    if (wasClosing && scaling && !scaling.hidden && scaling.superview && scaling.window) {
+    BOOL hostVisible = (!hostHidden && hostAlpha > 0.5 && hostWin);
+    BOOL restored = NO;
+    if (hostVisible && scaling && !scaling.hidden && scaling.superview && scaling.window) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         scaling.transform = preT;
         [CATransaction commit];
+        restored = YES;
     }
     objc_setAssociatedObject(self, &ITCrossClosingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
-    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] closing=%d pre=%@ post=%@\n", wasClosing ? 1 : 0, pre, post]);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] hostVisible=%d restored=%d %@ pre=%@ post=%@\n", hostVisible ? 1 : 0, restored ? 1 : 0, hostState, pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -987,7 +994,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.56] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.57] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
