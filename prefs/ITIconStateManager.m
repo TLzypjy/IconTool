@@ -675,11 +675,17 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSMutableSet *ourNames = [NSMutableSet set];
     NSMutableSet *allSelectedValid = [NSMutableSet set];
     NSMutableDictionary *expectedApps = [NSMutableDictionary dictionary];
+    BOOL safariToRoot = NO;
     for (NSDictionary *f in rawFolders) {
         NSMutableDictionary *clean = [f mutableCopy];
         NSMutableArray *valid = [NSMutableArray array];
         NSArray *apps = [f objectForKey:@"apps"];
         if ([apps isKindOfClass:NSArray.class]) for (NSString *bid in apps) {
+            // 0.7.51 方案2: Safari 永远不进文件夹(见下方挪到根页第二页的说明)。
+            if ([bid isKindOfClass:NSString.class] && [bid isEqualToString:@"com.apple.mobilesafari"]) {
+                safariToRoot = YES;
+                continue;
+            }
             if ([bid isKindOfClass:NSString.class] && [sources countForObject:bid] > 0) {
                 if (![valid containsObject:bid]) [valid addObject:bid];
             } else if ([bid isKindOfClass:NSString.class] && bid.length && ![missing containsObject:bid]) [missing addObject:bid];
@@ -778,6 +784,31 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSMutableArray *pageIDs = state[@"listUniqueIdentifiers"];
     if (pages.count > pageCountBefore && [pageIDs isKindOfClass:NSMutableArray.class] && pageIDs.count == pageCountBefore) {
         while (pageIDs.count < pages.count) [pageIDs addObject:NSUUID.UUID.UUIDString];
+    }
+    // 0.7.51 方案2: Safari 不能留在文件夹里。SpringBoard 加载时会把文件夹里的 Safari 条目丢弃,
+    // 随后按出厂默认位置把 Safari 补回 Dock 第二位、挤走末尾图标(多版日志已证实)。
+    // 这里把 Safari 从配置文件夹剔除(上面已跳过),页面里的 Safari 统一移除后放进第 2 页根页:
+    // 根页原生字符串条目 SpringBoard 认可,Safari 不再"缺失",Dock 就永远保持手动放的那 5 个。
+    if (safariToRoot) {
+        for (NSMutableArray *page in pages) {
+            if (![page isKindOfClass:NSMutableArray.class]) continue;
+            for (NSInteger i = (NSInteger)page.count - 1; i >= 0; i--) {
+                id it = page[(NSUInteger)i];
+                if (![self isFolderEntry:it] && [[self bundleIDOfEntry:it] isEqualToString:@"com.apple.mobilesafari"])
+                    [page removeObjectAtIndex:(NSUInteger)i];
+            }
+        }
+        NSMutableArray *spot = nil;
+        if (pages.count >= 2 && [pages[1] isKindOfClass:NSMutableArray.class] &&
+            [self occupiedSlots:pages[1]] != NSNotFound && [self occupiedSlots:pages[1]] < pageCapacity)
+            spot = pages[1];
+        if (!spot) {
+            spot = [NSMutableArray array];
+            [pages addObject:spot];
+            if ([pageIDs isKindOfClass:NSMutableArray.class]) [pageIDs addObject:NSUUID.UUID.UUIDString];
+        }
+        [spot addObject:@"com.apple.mobilesafari"];
+        diag[@"safariMovedToRootPage"] = @(YES);
     }
     NSCountedSet *final = [self scanState:state selected:allSelected detach:NO];
     BOOL valid = final && (!pageIDs || ([pageIDs isKindOfClass:NSArray.class] && pageIDs.count == pages.count && [NSSet setWithArray:pageIDs].count == pages.count));
