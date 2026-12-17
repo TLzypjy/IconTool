@@ -1019,15 +1019,12 @@ static NSString *ITDiagStateSummary(NSString *path) {
         if (access("/usr/bin/killall", F_OK) == 0) chosen = "/usr/bin/killall";
         else return @"重启命令未找到,请手动重启桌面";
     }
-    const char *path = chosen;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        char *const bargs[] = {"killall", "-9", "SpringBoard", NULL};
-        pid_t pid = -1;
-        int rc = posix_spawn(&pid, path, NULL, NULL, bargs, environ);
-        if (rc != 0) posix_spawnp(&pid, "killall", NULL, NULL, bargs, environ);
-        ITDiagLog(@"RESTART FIRED path=%@ rc=%d", [NSString stringWithUTF8String:path], rc);
-    });
-    return nil;
+    char *const args[] = {"killall", "-9", "SpringBoard", NULL};
+    pid_t pid = -1;
+    ITDiagLog(@"RESTART REQUEST immediate path=%@", [NSString stringWithUTF8String:chosen]);
+    int rc = posix_spawn(&pid, chosen, NULL, NULL, args, environ);
+    if (rc != 0) rc = posix_spawnp(&pid, "killall", NULL, NULL, args, environ);
+    return rc == 0 ? nil : [NSString stringWithFormat:@"注销命令启动失败(%d)，请手动注销桌面", rc];
 }
 
 + (BOOL)restartDesktop {
@@ -1067,7 +1064,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
         NSString *restartErr = [self restartSpringBoardOnce];
         [result setObject:@(restartErr == nil) forKey:@"respringSent"];
         if (restartErr) result[@"restartWarning"] = restartErr;
-        ITDiagLog(@"RESCHEDULE restart=%@", restartErr ?: @"scheduled in 8s");
+        ITDiagLog(@"RESCHEDULE restart=%@", restartErr ?: @"sent immediately");
     } else {
         [result setObject:@(NO) forKey:@"respringSent"];
         ITDiagLog(@"NO RESTART (write failed)");

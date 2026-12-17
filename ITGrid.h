@@ -10,7 +10,7 @@ static inline NSString *ITPathIdentity(NSString *side, const void *address) {
     Dl_info image = {0};
     dladdr(address, &image);
     NSMutableString *text = [NSMutableString stringWithFormat:
-        @"[PATH IDENTITY v0.7.39 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
+        @"[PATH IDENTITY v0.7.40 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
         side, NSDate.date, NSProcessInfo.processInfo.processName, getpid(),
         (unsigned)getuid(), (unsigned)geteuid(), NSBundle.mainBundle.executablePath,
         image.dli_fname ?: "?"];
