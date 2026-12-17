@@ -682,7 +682,7 @@ static void ITLogDockLayout(id view) {
 // 原样按 100% 铺满，直接交叉淡入就会看到图标突然缩一下。这里让实时视图缩放随系统的
 // crossfade fraction 连续变化：关闭时从 100% 收到 80%，完成瞬间与静态预览贴合；
 // 打开时从 80% 长回 100%，动画结束返回真实文件夹视图时完全一致，不再在收尾时跳一下。
-static char ITCrossAppliedKey, ITCrossBaseKey, ITCrossLastAKey;
+static char ITCrossAppliedKey, ITCrossBaseKey, ITCrossLastAKey, ITCrossClosingKey;
 static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fraction) {
     if (!ITDesktopPreview(host)) return;
     UIView *scaling = nil;
@@ -702,6 +702,12 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     // ITScale)已收到与静态封面相同的大小;再乘 span 会双重缩小(0.7*0.72≈0.5),关闭完成露出
     // 静态封面就"突然放大一下"。故关闭方向不再额外缩放(只打开方向保留 span 补偿)。
     BOOL closing = (prev >= 0 && a < prev - 0.001);
+    // 记录方向:清理回调里要区分"打开完成"与"关闭完成"——打开完成必须让系统
+    // 把 transform 复位到 1.0(否则展开后的文件夹内容只剩 46pt 的小团),
+    // 只有关闭完成才需要保持清理前尺寸防止一帧放大闪烁。
+    if (prev < 0) objc_setAssociatedObject(host, &ITCrossClosingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else if (closing) objc_setAssociatedObject(host, &ITCrossClosingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    else if (a > prev + 0.001) objc_setAssociatedObject(host, &ITCrossClosingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat factor = closing ? 1.0 : (span + (1 - span) * a);
     static CGFloat lastLogA = -1;
     if (fabs(a - lastLogA) >= 0.09 || (a <= 0.001 && lastLogA > 0.001) || (a >= 0.999 && lastLogA < 0.999)) {
@@ -735,15 +741,17 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     CGAffineTransform preT = scaling ? scaling.transform : CGAffineTransformIdentity;
     NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     %orig;
-    // 0.7.55: 系统清理时会把 _crossfadeScalingView.transform 复位成 1.0(330x362 全尺寸);
-    // 若该视图此刻仍可见,这一帧会突然放大。保持清理前的尺寸直到系统把它移除/隐藏。
-    if (scaling && !scaling.hidden && scaling.superview && scaling.window) {
+    // 0.7.56: 只有"关闭完成"才保持清理前尺寸。打开完成时系统把 transform 复位成 1.0
+    // 正是展开后的正常全尺寸;0.7.55 无条件复原会让展开的文件夹内容缩成 46pt 一小团。
+    BOOL wasClosing = [objc_getAssociatedObject(self, &ITCrossClosingKey) boolValue];
+    if (wasClosing && scaling && !scaling.hidden && scaling.superview && scaling.window) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         scaling.transform = preT;
         [CATransaction commit];
     }
+    objc_setAssociatedObject(self, &ITCrossClosingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
-    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] pre=%@ post=%@\n", pre, post]);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] closing=%d pre=%@ post=%@\n", wasClosing ? 1 : 0, pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -979,7 +987,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.55] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.56] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
