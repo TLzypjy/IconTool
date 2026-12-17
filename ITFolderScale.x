@@ -678,13 +678,13 @@ static void ITLogDockLayout(id view) {
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
 // 0.7.61: 撤销 0.7.54 起对 _crossfadeScalingView 的逐帧 transform 缩放(factor 0.72~1.0)。
-// 这个 factor 会在一轮开合里把这个视图改小三次: prepare 瞬间压到 72%、关闭收尾前被
-// a=0 的尾部回调再压回 72%、而关闭末段又停在 100%, 每次都是肉眼可见的跳动/抖动;
-// 系统自己在 prepare 时已经把它摆成图标尺寸(base≈0.194, 64pt), 开合过程由系统自己
+// 这个 factor 会在一轮开合里把这个视图改小多次: prepare 瞬间压到 72 个百分点、关闭收尾前
+// 被 a=0 的尾部回调再压回 72, 而关闭末段又停在 100, 每次都是肉眼可见的跳动/抖动;
+// 系统自己在 prepare 时已经把它摆成图标尺寸(base约 0.194, 64pt), 开合过程由系统自己
 // 驱动即可, 不需要也不应该由我们逐帧写 transform。
 // 现在只保留两件事:
 //   1. prepare 时记下系统给的图标基准 transform(base), 供收尾还原用;
-//   2. 关闭收尾 %orig 会把 transform 复位成 1.0(330x362 全页塞进 64pt 图标 = 图标
+//   2. 关闭收尾 orig 会把 transform 复位成 1.0(330x362 全页塞进 64pt 图标 = 图标
 //      突然放大/错位的那一帧), 此时还原成 base + 清理前的 anchorPoint/position,
 //      让图标停在图标尺寸, 与静态封面无缝衔接。
 static char ITCrossBaseKey;
