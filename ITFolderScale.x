@@ -702,8 +702,6 @@ static void ITCaptureCrossBase(SBFolderIconImageView *host) {
     %orig;
     ITCaptureCrossBase(self);
 }
-%end
-%end
 // 0.7.59: 直接查 SpringBoard 图标控制器"当前是否有文件夹处于打开状态"。
 // 打开动画收尾时文件夹是打开的(SBFolderController isOpen=YES), 关闭动画收尾时已关闭 → 以此区分两个方向。
 static BOOL ITAnyFolderOpenNow(void) {
