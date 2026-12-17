@@ -379,7 +379,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
     // 极简 plist，系统会按默认配置重建缺失的 Dock（常出现 Safari 等系统建议图标）。
     NSMutableDictionary *next = [self deepMutable:(desiredDisk ?: committed)];
     if (!next) return NO;
-    [next setObject:[self deepMutable:pages] forKey:@"iconLists"];
+    [next setObject:[pages mutableCopy] forKey:@"iconLists"];
     if (pageIDs) [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
     id dock = committed[@"buttonBar"];
     if (dock && ![dock isKindOfClass:NSArray.class]) return NO;
