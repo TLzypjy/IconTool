@@ -789,7 +789,12 @@ static NSString *ITViewChain(UIView *view) {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
     CGAffineTransform preT = scaling ? scaling.transform : CGAffineTransformIdentity;
-    NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    CALayer *preLayer = scaling.layer;
+    CGPoint preAnchor = preLayer ? preLayer.anchorPoint : CGPointMake(0.5, 0.5);
+    CGPoint prePos = preLayer ? preLayer.position : CGPointZero;
+    NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f tx=%.1f ty=%.1f anchor=%.2f,%.2f pos=%.1f,%.1f frame=%@ alpha=%.2f hidden=%d win=%d",
+        scaling.transform.a, scaling.transform.tx, scaling.transform.ty, preAnchor.x, preAnchor.y, prePos.x, prePos.y,
+        NSStringFromCGRect(scaling.frame), scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     // 0.7.58: 分数回调分不出打开/关闭(两方向都以 0->1->0 收尾再清理)。改为看桌面文件夹图标
     // 此刻是否真的在屏幕上可见:关闭完成时图标已恢复显示;打开完成时桌面图标层已被展开视图
     // 隐藏/淡出。可见=关闭→保持清理前尺寸防闪大;不可见=打开→让系统复位 1.0 全尺寸。
@@ -807,14 +812,23 @@ static NSString *ITViewChain(UIView *view) {
     // 文件夹仍打开 = 打开动画完成 → 不干预, 让系统复位 1.0(展开后的全尺寸网格);
     // 文件夹已关闭 = 关闭动画完成 → 保持清理前尺寸, 避免复位瞬间闪大。
     BOOL restored = NO;
+    // 0.7.60: 关闭收尾恢复时不能只还原 transform。系统清理会把 anchorPoint/position 一并复位,
+    // 只还原 transform 在 anchorPoint 非中心时会让整块内容朝左上角缩过去(关闭时往左上角移一下)。
+    // 这里把清理前的 anchorPoint/position/transform 整组几何完整还原。
     if (!folderOpen && scaling && !scaling.hidden && scaling.superview && scaling.window) {
+        CALayer *sl = scaling.layer;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
+        sl.anchorPoint = preAnchor;
+        sl.position = prePos;
         scaling.transform = preT;
         [CATransaction commit];
         restored = YES;
     }
     objc_setAssociatedObject(self, &ITCrossClosingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f tx=%.1f ty=%.1f anchor=%.2f,%.2f pos=%.1f,%.1f frame=%@ alpha=%.2f hidden=%d win=%d",
+        scaling.transform.a, scaling.transform.tx, scaling.transform.ty, scaling.layer.anchorPoint.x, scaling.layer.anchorPoint.y,
+        scaling.layer.position.x, scaling.layer.position.y, NSStringFromCGRect(scaling.frame),
+        scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] folderOpen=%d restored=%d %@ pre=%@ post=%@\n", folderOpen ? 1 : 0, restored ? 1 : 0, hostState, pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1051,7 +1065,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.59] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.60] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
