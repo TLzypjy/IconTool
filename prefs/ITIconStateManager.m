@@ -318,14 +318,16 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSDictionary *sample = nil; NSString *sampleBid = nil;
     for (NSString *b in bids) {
         id e = [entryMap objectForKey:b];
-        if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length) {
+        if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length &&
+            !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
             sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
         }
     }
     if (!sample) {
         for (NSString *k in entryMap) {
             id e = [entryMap objectForKey:k];
-            if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length) {
+            if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length &&
+                !e[@"gridSize"] && !e[@"widgetIdentifier"] && !e[@"elementType"]) {
                 sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
             }
         }
@@ -348,26 +350,34 @@ static NSString *ITDiagStateSummary(NSString *path) {
                     NSString *sv = (NSString *)v;
                     if (sampleBid && [sv isEqualToString:sampleBid]) v = bid;
                     else if ([lk containsString:@"name"]) v = display;
-                    else if ([lk containsString:@"identifier"] || [lk containsString:@"uuid"])
+                    else if ([lk containsString:@"uniqueidentifier"])
                         v = [[NSUUID UUID].UUIDString lowercaseString];
-                    // 其它字符串字段(如 iconGridSizeClass)保持样本值
+                    // 其它字段(如 iconGridSizeClass)保持样本值
                 }
                 if (v) [built setObject:v forKey:k];
             }
         }
+        // 0.7.50: 模板若来自带 gridSize/widgetIdentifier 的条目,复制出来会被 visitList
+        // 当成小组件跳过 → 写入校验报 DUPLICATE_ICON_OR_INVALID_PAGE。这里强制清掉并钉死 id。
+        [built removeObjectForKey:@"gridSize"];
+        [built removeObjectForKey:@"widgetIdentifier"];
+        [built removeObjectForKey:@"elementType"];
         if (!built.count) {
             built[@"bundleIdentifier"] = bid;
             built[@"displayIdentifier"] = bid;
             built[@"displayName"] = display;
-        } else if (!built[@"bundleIdentifier"] && !built[@"displayIdentifier"]) {
+        } else {
             built[@"bundleIdentifier"] = bid;
+            if (built[@"displayIdentifier"]) built[@"displayIdentifier"] = bid;
+            if (built[@"displayName"]) built[@"displayName"] = display;
         }
         [entries addObject:built];
         if ([bid isEqualToString:@"com.apple.mobilesafari"])
-            ITDiagLog(@"SAFARI ENTRY original=%@ sample=%@ sampleKeys=%@ built=%@",
+            ITDiagLog(@"SAFARI ENTRY original=%@ sample=%@ sampleKeys=%@ sampleGrid=%@ built=%@",
                       original ? NSStringFromClass([original class]) : @"nil",
                       sampleBid ?: @"nil",
                       [[sample.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] ?: @"",
+                      sample[@"gridSize"] ?: @"-",
                       [[built.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]);
     }
 
