@@ -763,7 +763,7 @@ static NSString *ITViewChain(UIView *view) {
     // 此刻是否真的在屏幕上可见:关闭完成时图标已恢复显示;打开完成时桌面图标层已被展开视图
     // 隐藏/淡出。可见=关闭→保持清理前尺寸防闪大;不可见=打开→让系统复位 1.0 全尺寸。
     BOOL hostEffective = ITEffectiveVisible(self);
-    BOOL effAlpha = 1.0;
+    CGFloat effAlpha = 1.0;
     for (UIView *v = self; v; v = v.superview) {
         effAlpha *= v.alpha;
         if ([v isKindOfClass:UIWindow.class]) break;
