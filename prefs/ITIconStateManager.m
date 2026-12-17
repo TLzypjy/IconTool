@@ -362,49 +362,27 @@ static NSString *ITDiagStateSummary(NSString *path) {
     return ok;
 }
 
-// 把当前布局同步进 SpringBoard 的权威期望布局文件。
-// 只替换 iconLists(页)和 listUniqueIdentifiers(页标识),其余键保持 SB 自己的期望结构原样,
-// 避免顶层结构差异导致 SB 解析失败再次回滚。
+// DesiredIconState.plist 是 SpringBoard 的"暂存期望布局":文件存在时,SB 启动会消费它
+// 并重写 IconState(用完即删)。0.7.44 的 diag 对照日志证实:有这个文件的启动
+// (11:42/12:15/12:41) 1 秒内 Dock 第二位被塞进 Safari、末位图标被挤到桌面;
+// 没有这个文件的启动(12:35)则完整保留我们写入的 IconState。
+// 因此不再写 Desired,每次 APPLY/恢复/打散后主动删掉它,让 SB 只以 IconState 为准。
 + (BOOL)updateDesiredIconStateWithPages:(NSArray *)pages pageIDs:(NSArray *)pageIDs {
     if (![pages isKindOfClass:NSArray.class] || !pages.count) return NO;
     NSDictionary *committed = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
     if (![committed[@"iconLists"] isEqual:pages]) {
-        ITDiagLog(@"DESIRED SYNC aborted: committed pages changed");
+        ITDiagLog(@"DESIRED PURGE skipped: committed pages changed");
         return NO;
     }
     NSString *dir = [[self iconStatePath] stringByDeletingLastPathComponent];
     NSString *desiredPath = [dir stringByAppendingPathComponent:@"DesiredIconState.plist"];
-    NSDictionary *desiredDisk = [NSDictionary dictionaryWithContentsOfFile:desiredPath];
-    // 期望布局文件不存在时用刚提交的完整 IconState 作底稿。之前写成只含 pages 的
-    // 极简 plist，系统会按默认配置重建缺失的 Dock（常出现 Safari 等系统建议图标）。
-    NSMutableDictionary *next = [self deepMutable:(desiredDisk ?: committed)];
-    if (!next) return NO;
-    [next setObject:[pages mutableCopy] forKey:@"iconLists"];
-    if (pageIDs) [next setObject:[pageIDs mutableCopy] forKey:@"listUniqueIdentifiers"];
-    id dock = committed[@"buttonBar"];
-    if (dock && ![dock isKindOfClass:NSArray.class]) return NO;
-    NSMutableArray *dockIDs = [NSMutableArray array];
-    if ([dock isKindOfClass:NSArray.class]) {
-        for (id e in dock) {
-            NSString *bid = [self bundleIDOfEntry:e];
-            [dockIDs addObject:bid.length ? bid : @"?"];
-        }
-        next[@"buttonBar"] = [self deepMutable:dock];
-    } else {
-        [next removeObjectForKey:@"buttonBar"];
-    }
-    ITDiagLog(@"DOCK SYNC source=committed entries=%@ base=%@",
-              [dockIDs componentsJoinedByString:@","], desiredDisk ? @"existingDesired" : @"committedIconState");
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL existed = [fm fileExistsAtPath:desiredPath];
     NSError *err = nil;
-    NSData *out = [NSPropertyListSerialization dataWithPropertyList:next
-                                                             format:NSPropertyListBinaryFormat_v1_0
-                                                            options:0 error:&err];
-    if (!out) return NO;
-    BOOL ok = [out writeToFile:desiredPath options:NSDataWritingAtomic error:&err];
-    NSDictionary *disk = ok ? [NSDictionary dictionaryWithContentsOfFile:desiredPath] : nil;
-    ok = ok && [disk isEqual:next];
-    ITDiagLog(@"DESIRED SYNC ok=%@ path=%@", ok ? @"YES" : @"NO", desiredPath);
-    return ok;
+    BOOL removed = !existed || [fm removeItemAtPath:desiredPath error:&err];
+    ITDiagLog(@"DESIRED PURGE existed=%@ removed=%@ path=%@", existed ? @"YES" : @"NO",
+              removed ? @"YES" : @"NO", desiredPath);
+    return removed;
 }
 
 // 清理 com.apple.springboard 偏好里的旧版 iconState 键。
@@ -808,12 +786,10 @@ static NSString *ITDiagStateSummary(NSString *path) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
     if (ok) {
-        // iOS 16 双布局机制:SpringBoard 维护 DesiredIconState.plist 作为权威期望布局,
-        // 启动时发现 IconState 与它不一致,就会用 Desired 覆盖回 IconState(诊断日志证实,
-        // 每次重启后 1 秒内布局被打回)。必须把同样的布局同步写进 Desired,否则永不生效。
+        // 不能再留 DesiredIconState(见 updateDesiredIconStateWithPages 注释):删掉它,
+        // SB 启动时只读我们写好的 IconState,Dock 才不会被重建成默认布局。
         BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
-        diag[@"desiredSynced"] = @(dOk);
-        if (!dOk) diag[@"desiredSyncWarning"] = @"DesiredIconState 同步失败,重启后可能被还原";
+        diag[@"desiredPurged"] = @(dOk);
         // 第三源:旧版 com.apple.springboard 的 iconState 键。0.7.44 起不再写入并主动清掉,
         // 否则 SpringBoard 启动时把它当迁移源消费,按默认布局重建 Dock(塞入 Safari)。
         [self purgeLegacyPrefsIconState];
@@ -1015,7 +991,7 @@ static NSString *ITDiagStateSummary(NSString *path) {
     if (!next || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:plan[@"state"]]) return @"桌面已变化，请重新点击一键打散。";
     if (![next writeToFile:path atomically:YES]) return @"桌面写入失败，未打散。";
     if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面校验失败，请检查当前布局。";
-    // 打散后的摊平布局同样要同步 DesiredIconState,否则重启后被 SB 打回旧文件夹布局。
+    // 打散后的摊平布局同样要清掉 DesiredIconState,防止 SB 启动时按旧期望布局重建 Dock。
     [self updateDesiredIconStateWithPages:next[@"iconLists"] pageIDs:next[@"listUniqueIdentifiers"]];
     if (![prefs writeToFile:prefsPath atomically:YES] || ![[NSDictionary dictionaryWithContentsOfFile:prefsPath] isEqual:prefs]) {
         BOOL rolled = [[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next] && [plan[@"state"] writeToFile:path atomically:YES];

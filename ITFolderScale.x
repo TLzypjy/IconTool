@@ -607,22 +607,31 @@ static BOOL ITGlassFolderList(UIView *view) {
 }
 %end
 %end
+static NSString *ITIconBundleID(id icon) {
+    for (NSString *selName in @[@"applicationBundleIdentifier", @"displayIdentifier", @"bundleIdentifier"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([icon respondsToSelector:sel]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(icon, sel);
+            if ([v isKindOfClass:NSString.class] && [v length]) return v;
+        }
+    }
+    SEL appSel = NSSelectorFromString(@"application");
+    if ([icon respondsToSelector:appSel]) {
+        id app = ((id (*)(id, SEL))objc_msgSend)(icon, appSel);
+        SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
+        if (app && [app respondsToSelector:bidSel]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(app, bidSel);
+            if ([v isKindOfClass:NSString.class] && [v length]) return v;
+        }
+    }
+    return nil;
+}
 static void ITLogDockLayout(id view) {
     if (![view respondsToSelector:@selector(icons)]) return;
     NSArray *icons = ((NSArray *(*)(id, SEL))objc_msgSend)(view, @selector(icons));
     if (![icons isKindOfClass:NSArray.class]) return;
     NSMutableArray *ids = [NSMutableArray array];
-    for (id icon in icons) {
-        NSString *bid = nil;
-        for (NSString *selName in @[@"applicationBundleIdentifier", @"displayIdentifier", @"bundleIdentifier"]) {
-            SEL sel = NSSelectorFromString(selName);
-            if ([icon respondsToSelector:sel]) {
-                id v = ((id (*)(id, SEL))objc_msgSend)(icon, sel);
-                if ([v isKindOfClass:NSString.class] && [v length]) { bid = v; break; }
-            }
-        }
-        [ids addObject:bid ?: NSStringFromClass([icon class])];
-    }
+    for (id icon in icons) [ids addObject:ITIconBundleID(icon) ?: NSStringFromClass([icon class])];
     static NSString *last = nil;
     NSString *sig = [ids componentsJoinedByString:@","];
     if (last && [last isEqualToString:sig]) return;
@@ -810,6 +819,16 @@ static void ITPurgeLegacyIconStateKey(void) {
     CFPreferencesAppSynchronize(app);
     ITDiagWriteString(@"[LEGACY CLEAN] springboard iconState key removed\n");
 }
+// 删掉 SpringBoard 的暂存期望布局。存在这个文件时 SB 启动会消费它并重写 IconState,
+// 实测会把 Safari 塞进 Dock 第二位、末位图标挤到桌面。0.7.45 起不再写它,启动时再清一次。
+static void ITPurgeDesiredIconState(void) {
+    NSString *path = @"/var/mobile/Library/SpringBoard/DesiredIconState.plist";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) return;
+    NSError *err = nil;
+    BOOL ok = [fm removeItemAtPath:path error:&err];
+    ITDiagWriteString([NSString stringWithFormat:@"[DESIRED PURGE] SB removed=%@\n", ok ? @"YES" : @"NO"]);
+}
 static void ITBootDiag(void) {
     ITDiagWriteString(ITPathIdentity(@"SPRINGBOARD BOOT", (const void *)&ITDiagWriteString));
     NSString *dir = @"/var/mobile/Library/SpringBoard";
@@ -848,6 +867,7 @@ static void ITBootDiag(void) {
     @autoreleasepool {
         ITBootDiag();
         ITPurgeLegacyIconStateKey();
+        ITPurgeDesiredIconState();
         // 无条件挂上 IconState 写入追踪:谁打回布局,日志直接给调用栈。
         %init(ITStateTrace);
         ITStartBackupTimer();
@@ -918,7 +938,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.44] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.45] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;

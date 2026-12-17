@@ -233,18 +233,17 @@ int main(void) { @autoreleasepool {
     assert(remainingFolders==1 && [loose containsObject:@"com.b.app"] && [loose containsObject:@"com.c.app"]);
     assert(![[NSDictionary dictionaryWithContentsOfFile:prefs] objectForKey:@"pendingRemovals"]);
     NSLog(@"PASS deleted folder strips from desktop and spreads its icons even after desktop drift");
-    // Desired must inherit the committed Dock, never retain an old browser slot.
+    // DesiredIconState must be removed: SpringBoard consumes an existing Desired on boot and rebuilds
+    // the Dock from defaults (Safari pushed into slot 2, last icon evicted).
     NSString *desiredPath = [dir stringByAppendingPathComponent:@"DesiredIconState.plist"];
-    NSArray *wantedDock = @[@"phone", @"messages", @"sileo", @"qq", @"wechat"];
-    NSDictionary *dockFixture = @{@"iconLists":@[@[@"loose"]], @"buttonBar":wantedDock};
+    NSDictionary *dockFixture = @{@"iconLists":@[@[@"loose"]], @"buttonBar":@[@"phone",@"messages",@"sileo",@"qq",@"wechat"]};
     NSDictionary *oldDesired = @{@"iconLists":@[@[]], @"buttonBar":@[@"phone",@"safari"], @"preserved":@YES};
     assert([dockFixture writeToFile:path atomically:YES]);
     assert([oldDesired writeToFile:desiredPath atomically:YES]);
     assert([LayoutTest updateDesiredIconStateWithPages:dockFixture[@"iconLists"] pageIDs:nil]);
-    NSDictionary *newDesired = [NSDictionary dictionaryWithContentsOfFile:desiredPath];
-    assert([newDesired[@"buttonBar"] isEqual:wantedDock] && [newDesired[@"preserved"] boolValue]);
+    assert(![[NSFileManager defaultManager] fileExistsAtPath:desiredPath]);
     assert([[NSDictionary dictionaryWithContentsOfFile:path] isEqual:dockFixture]);
-    NSLog(@"PASS Desired Dock contents and order match committed state");
+    NSLog(@"PASS Desired state purged so SpringBoard keeps committed Dock");
     // 源码级约束：封面切分读取 SBIconGridImage 自己的行列；静止缩放走整层 transform。
     NSError *scaleErr = nil;
     NSString *scalePath = [@(__FILE__) stringByDeletingLastPathComponent];
