@@ -735,6 +735,37 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     %orig;
     ITMatchCrossfadeToPreview(self, fraction);
 }
+// 0.7.59: 直接查 SpringBoard 图标控制器"当前是否有文件夹处于打开状态"。
+// 打开动画收尾时文件夹是打开的(SBFolderController isOpen=YES), 关闭动画收尾时已关闭 → 以此区分两个方向。
+static BOOL ITAnyFolderOpenNow(void) {
+    Class cls = NSClassFromString(@"SBIconController");
+    if (!cls || ![cls respondsToSelector:@selector(sharedInstance)]) return NO;
+    id ctrl = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+    if (!ctrl) return NO;
+    id fc = nil;
+    for (NSString *name in @[@"_openFolderController", @"openFolderController", @"openedFolderController"]) {
+        SEL sel = NSSelectorFromString(name);
+        if ([ctrl respondsToSelector:sel]) {
+            fc = ((id (*)(id, SEL))objc_msgSend)(ctrl, sel);
+            if (fc) break;
+        }
+    }
+    if (!fc) {
+        for (NSString *name in @[@"iconManager", @"_iconManager"]) {
+            SEL sel = NSSelectorFromString(name);
+            if ([ctrl respondsToSelector:sel]) {
+                id mgr = ((id (*)(id, SEL))objc_msgSend)(ctrl, sel);
+                if (mgr && [mgr respondsToSelector:NSSelectorFromString(@"openedFolderController")])
+                    fc = ((id (*)(id, SEL))objc_msgSend)(mgr, NSSelectorFromString(@"openedFolderController"));
+                if (fc) break;
+            }
+        }
+    }
+    if (!fc) return NO;
+    if ([fc respondsToSelector:NSSelectorFromString(@"isOpen")])
+        return ((BOOL (*)(id, SEL))objc_msgSend)(fc, NSSelectorFromString(@"isOpen"));
+    return YES;
+}
 static BOOL ITEffectiveVisible(UIView *view) {
     if (!view || !view.window) return NO;
     CGFloat alpha = 1.0;
@@ -768,12 +799,15 @@ static NSString *ITViewChain(UIView *view) {
         effAlpha *= v.alpha;
         if ([v isKindOfClass:UIWindow.class]) break;
     }
-    NSString *hostState = [NSString stringWithFormat:@"hostEff=%d hostEffAlpha=%.2f hostChain=%@ scalingChain=%@ selfHidden=%d selfAlpha=%.2f selfWin=%d",
-        hostEffective ? 1 : 0, effAlpha, ITViewChain(self), scaling ? ITViewChain(scaling) : @"nil",
-        self.hidden ? 1 : 0, self.alpha, self.window != nil ? 1 : 0];
+    BOOL folderOpenBefore = ITAnyFolderOpenNow();
+    NSString *hostState = [NSString stringWithFormat:@"folderOpen=%d hostEff=%d hostEffAlpha=%.2f hostChain=%@ scalingChain=%@",
+        folderOpenBefore ? 1 : 0, hostEffective ? 1 : 0, effAlpha, ITViewChain(self), scaling ? ITViewChain(scaling) : @"nil"];
     %orig;
+    BOOL folderOpen = folderOpenBefore || ITAnyFolderOpenNow();
+    // 文件夹仍打开 = 打开动画完成 → 不干预, 让系统复位 1.0(展开后的全尺寸网格);
+    // 文件夹已关闭 = 关闭动画完成 → 保持清理前尺寸, 避免复位瞬间闪大。
     BOOL restored = NO;
-    if (hostEffective && scaling && !scaling.hidden && scaling.superview && scaling.window) {
+    if (!folderOpen && scaling && !scaling.hidden && scaling.superview && scaling.window) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         scaling.transform = preT;
         [CATransaction commit];
@@ -781,7 +815,7 @@ static NSString *ITViewChain(UIView *view) {
     }
     objc_setAssociatedObject(self, &ITCrossClosingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
-    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] restored=%d %@ pre=%@ post=%@\n", restored ? 1 : 0, hostState, pre, post]);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] folderOpen=%d restored=%d %@ pre=%@ post=%@\n", folderOpen ? 1 : 0, restored ? 1 : 0, hostState, pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1017,7 +1051,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.58] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.59] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
