@@ -566,7 +566,7 @@ static BOOL ITGlassFolderList(UIView *view) {
 }
 %end
 %end
-static void ITLogDockLayout(UIView *view) {
+static void ITLogDockLayout(id view) {
     if (![view respondsToSelector:@selector(icons)]) return;
     NSArray *icons = ((NSArray *(*)(id, SEL))objc_msgSend)(view, @selector(icons));
     if (![icons isKindOfClass:NSArray.class]) return;
