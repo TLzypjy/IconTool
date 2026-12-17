@@ -2,6 +2,11 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <spawn.h>
+#include <signal.h>
+
+extern char **environ;
+static CFTimeInterval ITProcStart;
 
 #import "ITGrid.h"
 static ITGrid grid;
@@ -626,6 +631,65 @@ static NSString *ITIconBundleID(id icon) {
     }
     return nil;
 }
+// 启动后纠错:SpringBoard 在 APPLY 后的首次启动里,偶尔会在 Dock 第二位塞进 Safari、
+// 把末尾图标挤走(诊断日志确认 BOOT 时文件里 Dock 正常,启动 1 秒内被 SB 自己改写)。
+// APPLY 成功时设置端会把正确布局另存为 expected_iconstate.plist;这里在进程启动后
+// 6 秒内、Dock 完成第一次布局时对照期望 Dock,不一致就把正确布局写回并重启桌面一次。
+// 用时间戳文件节流 60 秒,避免和系统互相覆盖造成重启循环。
+static void ITRespringSpringBoard(void) {
+    const char *paths[] = {"/var/jb/usr/bin/killall", "/usr/bin/killall", "/bin/killall", "/var/jb/bin/killall", NULL};
+    for (int i = 0; paths[i]; i++) {
+        if (access(paths[i], X_OK) != 0) continue;
+        char *const args[] = {"killall", "-9", "SpringBoard", NULL};
+        pid_t pid = -1;
+        int rc = posix_spawn(&pid, paths[i], NULL, NULL, args, environ);
+        if (rc == 0 && pid > 0) {
+            ITDiagWriteString([NSString stringWithFormat:@"[DOCK FIX] respring via %s\n", paths[i]]);
+            return;
+        }
+    }
+    kill(getpid(), SIGKILL);
+}
+static void ITVerifyDockLayout(NSArray *ids) {
+    if (ITProcStart <= 0 || CACurrentMediaTime() - ITProcStart > 6.0) return;
+    if (ids.count < 2) return;
+    for (NSString *s in ids) if (![s isKindOfClass:NSString.class] || ![s containsString:@"."]) return;
+    NSString *keepPath = @"/var/mobile/Library/IconTool/expected_iconstate.plist";
+    NSDictionary *exp = [NSDictionary dictionaryWithContentsOfFile:keepPath];
+    NSArray *bar = [exp[@"buttonBar"] isKindOfClass:NSArray.class] ? exp[@"buttonBar"] : nil;
+    if (!bar.count) return;
+    NSMutableArray *want = [NSMutableArray array];
+    for (id e in bar) {
+        NSString *bid = [e isKindOfClass:NSString.class] ? e : ([e isKindOfClass:NSDictionary.class] ? (e[@"bundleIdentifier"] ?: e[@"displayIdentifier"]) : nil);
+        if ([bid isKindOfClass:NSString.class] && bid.length) [want addObject:bid];
+    }
+    if (!want.count || [ids isEqualToArray:want]) return;
+    // 只纠正"期望里没有 Safari、启动后却多了 Safari"这一种情况;
+    // 其他差异(用户自己调整 Dock)不碰,避免覆盖用户的手动改动。
+    if (![ids containsObject:@"com.apple.mobilesafari"] || [want containsObject:@"com.apple.mobilesafari"]) return;
+    NSString *got = [ids componentsJoinedByString:@","];
+    NSString *wanted = [want componentsJoinedByString:@","];
+    NSData *data = [NSData dataWithContentsOfFile:keepPath];
+    if (!data.length) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *stampPath = @"/var/mobile/Library/IconTool/dockfix.stamp";
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    NSTimeInterval last = [[NSString stringWithContentsOfFile:stampPath encoding:NSUTF8StringEncoding error:nil] doubleValue];
+    if (last > 0 && now - last < 60.0) {
+        ITDiagWriteString([NSString stringWithFormat:@"[DOCK FIX] throttled got=%@ want=%@\n", got, wanted]);
+        return;
+    }
+    [[NSString stringWithFormat:@"%.0f", now] writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSError *err = nil;
+    BOOL restored = [data writeToFile:@"/var/mobile/Library/SpringBoard/IconState.plist" options:NSDataWritingAtomic error:&err];
+    NSString *desired = @"/var/mobile/Library/SpringBoard/DesiredIconState.plist";
+    if ([fm fileExistsAtPath:desired]) [fm removeItemAtPath:desired error:nil];
+    ITDiagWriteString([NSString stringWithFormat:@"[DOCK FIX] got=%@ want=%@ restored=%@\n", got, wanted, restored ? @"YES" : @"NO"]);
+    if (!restored) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ITRespringSpringBoard();
+    });
+}
 static void ITLogDockLayout(id view) {
     if (![view respondsToSelector:@selector(icons)]) return;
     NSArray *icons = ((NSArray *(*)(id, SEL))objc_msgSend)(view, @selector(icons));
@@ -637,6 +701,7 @@ static void ITLogDockLayout(id view) {
     if (last && [last isEqualToString:sig]) return;
     last = sig;
     ITDiagWriteString([NSString stringWithFormat:@"[DOCK UI] count=%lu ids=%@\n", (unsigned long)icons.count, sig]);
+    ITVerifyDockLayout(ids);
 }
 %group ITDockDiag
 %hook SBDockIconListView
@@ -865,6 +930,7 @@ static void ITBootDiag(void) {
 }
 %ctor {
     @autoreleasepool {
+        ITProcStart = CACurrentMediaTime();
         ITBootDiag();
         ITPurgeLegacyIconStateKey();
         ITPurgeDesiredIconState();
@@ -938,7 +1004,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.45] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.46] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;

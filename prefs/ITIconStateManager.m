@@ -786,6 +786,13 @@ static NSString *ITDiagStateSummary(NSString *path) {
         diag[@"error"] = @"LAYOUT_CHANGED";
     }
     if (ok) {
+        // 留一份期望布局副本:SpringBoard 若在启动时被系统塞入 Safari 等额外 Dock 图标,
+        // SpringBoard 侧会拿这份副本覆盖写坏的 IconState 并重启一次桌面(见 ITFolderScale.x)。
+        NSString *keepDir = @"/var/mobile/Library/IconTool";
+        NSString *keepPath = [keepDir stringByAppendingPathComponent:@"expected_iconstate.plist"];
+        [NSFileManager.defaultManager createDirectoryAtPath:keepDir withIntermediateDirectories:YES attributes:nil error:nil];
+        BOOL kept = [out writeToFile:keepPath options:NSDataWritingAtomic error:nil];
+        diag[@"expectedSaved"] = @(kept);
         // 不能再留 DesiredIconState(见 updateDesiredIconStateWithPages 注释):删掉它,
         // SB 启动时只读我们写好的 IconState,Dock 才不会被重建成默认布局。
         BOOL dOk = [self updateDesiredIconStateWithPages:pages pageIDs:state[@"listUniqueIdentifiers"]];
