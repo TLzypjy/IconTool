@@ -311,21 +311,64 @@ static NSString *ITDiagStateSummary(NSString *path) {
     NSMutableDictionary *folder = [NSMutableDictionary dictionary];
 
     // 文件夹里的 app 条目:必须复用真机字典条目。根页上的字符串条目(纯 bundle id)
-    // 原样搬进文件夹会被 SpringBoard 当成无效条目丢掉——这正是 Safari 每次重启
-    // 被"补"回 Dock 第二位的根因(0.7.48 诊断: entryMap 里 Safari 只有根页字符串)。
+    // 原样搬进文件夹会被 SpringBoard 当成无效条目丢掉。
+    // 0.7.49: 缺失字典时不能只写 bundleIdentifier/displayIdentifier/displayName 三键,
+    // SpringBoard 对字段不全的条目同样会丢弃(0.7.48 日志:stringFolderEntryCount=0 但 Safari
+    // 仍被补回 Dock)。改为复制同一批/表里一个真实字典条目的完整字段,再替换其中的 id/名称。
+    NSDictionary *sample = nil; NSString *sampleBid = nil;
+    for (NSString *b in bids) {
+        id e = [entryMap objectForKey:b];
+        if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length) {
+            sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
+        }
+    }
+    if (!sample) {
+        for (NSString *k in entryMap) {
+            id e = [entryMap objectForKey:k];
+            if ([e isKindOfClass:NSDictionary.class] && ![self isFolderEntry:e] && [self bundleIDOfEntry:e].length) {
+                sample = e; sampleBid = [self bundleIDOfEntry:e]; break;
+            }
+        }
+    }
     NSMutableArray *entries = [NSMutableArray array];
     for (NSString *bid in bids) {
         id original = [entryMap objectForKey:bid];
         if ([original isKindOfClass:NSDictionary.class] && ![self isFolderEntry:original]) {
             [entries addObject:original];
-        } else {
-            // 没有可用字典条目(只有根页字符串/缺失)时按系统字典字段兜底。
-            [entries addObject:@{
-                @"bundleIdentifier": bid,
-                @"displayIdentifier": bid,
-                @"displayName": [[bid componentsSeparatedByString:@"."] lastObject] ?: bid
-            }];
+            continue;
         }
+        NSString *display = [bid isEqualToString:@"com.apple.mobilesafari"] ? @"Safari"
+            : ([[bid componentsSeparatedByString:@"."] lastObject] ?: bid);
+        NSMutableDictionary *built = [NSMutableDictionary dictionary];
+        if (sample) {
+            for (NSString *k in sample) {
+                id v = [sample objectForKey:k];
+                NSString *lk = k.lowercaseString;
+                if ([v isKindOfClass:NSString.class]) {
+                    NSString *sv = (NSString *)v;
+                    if (sampleBid && [sv isEqualToString:sampleBid]) v = bid;
+                    else if ([lk containsString:@"name"]) v = display;
+                    else if ([lk containsString:@"identifier"] || [lk containsString:@"uuid"])
+                        v = [[NSUUID UUID].UUIDString lowercaseString];
+                    // 其它字符串字段(如 iconGridSizeClass)保持样本值
+                }
+                if (v) [built setObject:v forKey:k];
+            }
+        }
+        if (!built.count) {
+            built[@"bundleIdentifier"] = bid;
+            built[@"displayIdentifier"] = bid;
+            built[@"displayName"] = display;
+        } else if (!built[@"bundleIdentifier"] && !built[@"displayIdentifier"]) {
+            built[@"bundleIdentifier"] = bid;
+        }
+        [entries addObject:built];
+        if ([bid isEqualToString:@"com.apple.mobilesafari"])
+            ITDiagLog(@"SAFARI ENTRY original=%@ sample=%@ sampleKeys=%@ built=%@",
+                      original ? NSStringFromClass([original class]) : @"nil",
+                      sampleBid ?: @"nil",
+                      [[sample.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","] ?: @"",
+                      [[built.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]);
     }
 
     // listType 值:优先照抄真机模板(有的版本是数字),否则用 "folder"。
