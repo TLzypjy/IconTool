@@ -700,7 +700,7 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
     if (fabs(a - lastLogA) >= 0.09 || (a <= 0.001 && lastLogA > 0.001) || (a >= 0.999 && lastLogA < 0.999)) {
         lastLogA = a;
         ITDiagWriteString([NSString stringWithFormat:@"[CROSS] a=%.3f span=%.3f factor=%.3f m11=%.3f base=%.3f scB=%@ scF=%@\n",
-            a, span, factor, scaling.transform.m11, baseVal.CGAffineTransformValue.a,
+            a, span, factor, scaling.transform.a, baseVal.CGAffineTransformValue.a,
             NSStringFromCGRect(scaling.bounds), NSStringFromCGRect(scaling.frame)]);
     }
     CGAffineTransform target = CGAffineTransformScale(baseVal.CGAffineTransformValue, factor, factor);
@@ -725,9 +725,9 @@ static void ITMatchCrossfadeToPreview(SBFolderIconImageView *host, CGFloat fract
 - (void)cleanupAfterFloatyFolderCrossfade {
     UIView *scaling = nil;
     @try { scaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
-    NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.m11, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    NSString *pre = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     %orig;
-    NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.m11, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
+    NSString *post = scaling ? [NSString stringWithFormat:@"m11=%.3f alpha=%.2f hidden=%d win=%d", scaling.transform.a, scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] pre=%@ post=%@\n", pre, post]);
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
