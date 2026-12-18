@@ -551,12 +551,21 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
     center.y = bc.y + pos * (center.y - bc.y);
     return CGRectMake(center.x - size.width/2, center.y - size.height/2, size.width, size.height);
 }
+static double ITLastLandingLog;
+static void ITLogLanding(UIView *view, NSUInteger index, CGRect orig, CGRect landed) {
+    double now = CACurrentMediaTime();
+    if (now - ITLastLandingLog < 0.25) return;
+    ITLastLandingLog = now;
+    ITDiagWriteString([NSString stringWithFormat:@"[LANDING] cls=%@ idx=%lu bounds=%@ frame=%@ orig=%@ land=%@\n",
+        NSStringFromClass(view.class), (unsigned long)index, NSStringFromCGRect(view.bounds),
+        NSStringFromCGRect(view.frame), NSStringFromCGRect(orig), NSStringFromCGRect(landed)]);
+}
 %group ITMiniFrame
 %hook SBFolderIconImageView
 - (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -588,13 +597,13 @@ static CGRect ITLanding(UIView *view, CGRect frame) {
 - (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 - (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -677,7 +686,7 @@ static void ITLogDockLayout(id view) {
 %end
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
-// 0.7.61: 撤销 0.7.54 起对 _crossfadeScalingView 的逐帧 transform 缩放(factor 0.72~1.0)。
+// 0.7.62: 撤销 0.7.54 起对 _crossfadeScalingView 的逐帧 transform 缩放(factor 0.72~1.0)。
 // 这个 factor 会在一轮开合里把这个视图改小多次: prepare 瞬间压到 72 个百分点、关闭收尾前
 // 被 a=0 的尾部回调再压回 72, 而关闭末段又停在 100, 每次都是肉眼可见的跳动/抖动;
 // 系统自己在 prepare 时已经把它摆成图标尺寸(base约 0.194, 64pt), 开合过程由系统自己
@@ -688,6 +697,47 @@ static void ITLogDockLayout(id view) {
 //      突然放大/错位的那一帧), 此时还原成 base + 清理前的 anchorPoint/position,
 //      让图标停在图标尺寸, 与静态封面无缝衔接。
 static char ITCrossBaseKey;
+// 0.7.62 诊断探针(只读): 把开合动画每个阶段的真实屏幕坐标、transform、presentationLayer 记下来。
+static NSString *ITRectStr(UIView *v) {
+    if (!v || !v.window) return @"nil";
+    return NSStringFromCGRect([v convertRect:v.bounds toView:nil]);
+}
+static UIView *ITGridWrapperIn(UIView *root) {
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIView *v = [stack lastObject];
+        [stack removeLastObject];
+        if ([NSStringFromClass(v.class) containsString:@"GridWrapper"]) return v;
+        if (v.subviews.count) [stack addObjectsFromArray:v.subviews];
+    }
+    return nil;
+}
+static NSString *ITCrossSnap(UIView *host) {
+    UIView *scaling = nil;
+    @try { scaling = [host valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    UIView *iconView = nil;
+    for (UIView *v = host.superview; v; v = v.superview) { if ([v isKindOfClass:ITIconClass]) { iconView = v; break; } }
+    UIView *grid = ITGridWrapperIn(host);
+    NSString *iconStr = iconView ? [NSString stringWithFormat:@"%@ win=%@ t=%.3f,%.3f c=%.1f,%.1f",
+        NSStringFromClass(iconView.class), ITRectStr(iconView), iconView.transform.a, iconView.transform.d, iconView.center.x, iconView.center.y] : @"nil";
+    CGPoint gCenter = grid && grid.window ? [grid convertPoint:CGPointMake(CGRectGetMidX(grid.bounds), CGRectGetMidY(grid.bounds)) toView:nil] : CGPointZero;
+    NSString *gridStr = grid ? [NSString stringWithFormat:@"%@ win=%@ ctr=%.1f,%.1f h=%d al=%.2f",
+        NSStringFromClass(grid.class), ITRectStr(grid), gCenter.x, gCenter.y, grid.hidden ? 1 : 0, grid.alpha] : @"nil";
+    NSString *sStr = @"nil";
+    if (scaling) {
+        CALayer *pl = (CALayer *)scaling.layer.presentationLayer;
+        sStr = [NSString stringWithFormat:@"win=%@ h=%d al=%.2f anc=%.2f,%.2f pos=%.1f,%.1f b=%@ t=%.3f,%.3f,%.3f,%.3f,%.1f,%.1f pl=[anc=%.2f,%.2f pos=%.1f,%.1f t=%.3f,%.3f,%.3f,%.3f b=%@]",
+            ITRectStr(scaling), scaling.hidden ? 1 : 0, scaling.alpha,
+            scaling.layer.anchorPoint.x, scaling.layer.anchorPoint.y, scaling.layer.position.x, scaling.layer.position.y,
+            NSStringFromCGRect(scaling.layer.bounds),
+            scaling.transform.a, scaling.transform.b, scaling.transform.c, scaling.transform.d, scaling.transform.tx, scaling.transform.ty,
+            pl ? pl.anchorPoint.x : 0, pl ? pl.anchorPoint.y : 0, pl ? pl.position.x : 0, pl ? pl.position.y : 0,
+            pl ? pl.transform.m11 : 0, pl ? pl.transform.m12 : 0, pl ? pl.transform.m21 : 0, pl ? pl.transform.m22 : 0,
+            pl ? NSStringFromCGRect(pl.bounds) : @"nil"];
+    }
+    return [NSString stringWithFormat:@"t=%.3f host=%@ hostWin=%@ icon=%@ grid=%@ scaling=%@",
+        CACurrentMediaTime(), NSStringFromClass(host.class), ITRectStr(host), iconStr, gridStr, sStr];
+}
 static void ITCaptureCrossBase(SBFolderIconImageView *host) {
     UIView *scaling = nil;
     @try { scaling = [host valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
@@ -701,6 +751,12 @@ static void ITCaptureCrossBase(SBFolderIconImageView *host) {
 - (void)prepareToCrossfadeWithFloatyFolderView:(id)folder allowFolderInteraction:(BOOL)allow {
     %orig;
     ITCaptureCrossBase(self);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS SNAP] phase=prepare %@\n", ITCrossSnap(self)]);
+}
+// 0.7.62: 仅记录系统自己的 fraction 回调与那一刻的真实几何, 不修改任何属性。
+- (void)setFloatyFolderCrossfadeFraction:(double)fraction {
+    %orig;
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS F] frac=%.3f %@\n", fraction, ITCrossSnap(self)]);
 }
 // 0.7.59: 直接查 SpringBoard 图标控制器"当前是否有文件夹处于打开状态"。
 // 打开动画收尾时文件夹是打开的(SBFolderController isOpen=YES), 关闭动画收尾时已关闭 → 以此区分两个方向。
@@ -774,12 +830,14 @@ static NSString *ITViewChain(UIView *view) {
     BOOL folderOpenBefore = ITAnyFolderOpenNow();
     NSString *hostState = [NSString stringWithFormat:@"folderOpen=%d hostEff=%d hostEffAlpha=%.2f hostChain=%@ scalingChain=%@",
         folderOpenBefore ? 1 : 0, hostEffective ? 1 : 0, effAlpha, ITViewChain(self), scaling ? ITViewChain(scaling) : @"nil"];
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS SNAP] phase=clean-before %@\n", ITCrossSnap(self)]);
     %orig;
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS SNAP] phase=clean-after-orig %@\n", ITCrossSnap(self)]);
     BOOL folderOpen = folderOpenBefore || ITAnyFolderOpenNow();
     // 文件夹仍打开 = 打开动画完成 → 不干预, 让系统复位 1.0(展开后的全尺寸网格);
     // 文件夹已关闭 = 关闭动画完成 → 还原成图标基准尺寸 base。
     BOOL restored = NO;
-    // 0.7.61: 关闭收尾还原的目标是 prepare 时系统自己设的图标尺寸基准(baseVal),
+    // 0.7.62: 关闭收尾还原的目标是 prepare 时系统自己设的图标尺寸基准(baseVal),
     // 而不是清理前的 transform——已经不再逐帧改 transform, 两者正常情况下相同,
     // 取 base 可保证即使收尾回调里系统已经动过 transform, 落点仍是图标大小。
     // anchorPoint/position 用清理前的值(图标内居中 32,32), 避免系统复位后用非中心锚点缩放偏向左上。
@@ -800,6 +858,14 @@ static NSString *ITViewChain(UIView *view) {
         scaling.alpha, scaling.hidden, scaling.window != nil] : @"nil";
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS CLEAN] folderOpen=%d restored=%d base=%.3f %@ pre=%@ post=%@\n",
         folderOpen ? 1 : 0, restored ? 1 : 0, baseT.a, hostState, pre, post]);
+    ITDiagWriteString([NSString stringWithFormat:@"[CROSS SNAP] phase=clean-final %@\n", ITCrossSnap(self)]);
+    __weak SBFolderIconImageView *weakHost = self;
+    for (NSNumber *delay in @[@0.05, @0.20]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SBFolderIconImageView *h = weakHost;
+            if (h) ITDiagWriteString([NSString stringWithFormat:@"[CROSS LATE] dt=%.2f %@\n", delay.doubleValue, ITCrossSnap(h)]);
+        });
+    }
     if (scaling) {
         objc_setAssociatedObject(scaling, &ITCrossBaseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1034,7 +1100,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.61] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.62] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
