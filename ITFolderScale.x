@@ -12,6 +12,10 @@ typedef struct { CGSize size; CGFloat scale; CGFloat cornerRadius; } ITIconImage
 @property(nonatomic) NSUInteger numberOfPortraitColumns, numberOfPortraitRows, numberOfLandscapeColumns, numberOfLandscapeRows;
 - (ITIconImageInfo)iconImageInfo;
 - (void)setIconImageInfo:(ITIconImageInfo)info;
+- (void)setNumberOfPortraitColumns:(NSUInteger)value;
+- (void)setNumberOfPortraitRows:(NSUInteger)value;
+- (void)setNumberOfLandscapeColumns:(NSUInteger)value;
+- (void)setNumberOfLandscapeRows:(NSUInteger)value;
 @end
 static BOOL ITNativeScale;
 static BOOL ITUsesGridImageCover;
@@ -73,21 +77,70 @@ static void ITConfigure(SBIconListGridLayoutConfiguration *c) {
 static BOOL ITFolderLocation(id loc) {
     return [loc isEqual:@"SBIconLocationFolder"] || [loc isEqual:@"SBIconLocationFloatyFolder"] || [loc isEqual:@"Folder"] || [loc isEqual:@"FloatyFolder"];
 }
-static _Thread_local BOOL ITBuildingFolder;
+static ITGrid ITDesktopGrid;
+static BOOL ITDesktopEnabled, ITFolderEnabled;
+static ITIconImageInfo ITDesktopBase;
+static CGFloat ITDesktopFactor;
+static char ITDesktopConfiguredKey;
+static BOOL ITDesktopLocation(id loc) {
+    return [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] ||
+           [loc isEqual:@"Root"] || [loc isEqual:@"RootWithWidgets"];
+}
+// Separate native image metrics: never reuse the open-folder size for a home-screen icon.
+static void ITConfigureDesktop(SBIconListGridLayoutConfiguration *c) {
+    if (!ITDesktopEnabled || ![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] ||
+        ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
+    c.numberOfPortraitColumns = ITDesktopGrid.x;
+    c.numberOfPortraitRows = ITDesktopGrid.y;
+    if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = ITDesktopGrid.y;
+    if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = ITDesktopGrid.x;
+    if (![c respondsToSelector:@selector(iconImageInfo)] || ![c respondsToSelector:@selector(setIconImageInfo:)]) return;
+    ITIconImageInfo current = [c iconImageInfo];
+    if (!(current.size.width > 1 && current.size.height > 1)) return;
+    // 以本进程首次见到的原始桌面图标尺寸为基准；重复配置时不会逐次缩小。
+    if (ITDesktopBase.size.width == 0) ITDesktopBase = current;
+    ITIconImageInfo target = ITDesktopBase;
+    CGFloat width = CGRectGetWidth(UIScreen.mainScreen.bounds);
+    CGFloat fit = (width - 16.0) / ITDesktopGrid.x - 4.0;
+    CGFloat factor = fit > 0 ? MIN(ITDesktopFactor, fit / ITDesktopBase.size.width) : ITDesktopFactor;
+    target.size.width *= factor;
+    target.size.height *= factor;
+    target.cornerRadius *= factor;
+    if (!ITInfoEqual(current, target)) [c setIconImageInfo:target];
+}
+static _Thread_local BOOL ITBuildingFolder, ITBuildingRoot;
+%group ITDesktopOptionsWithOptions
+%hook SBHDefaultIconListLayoutProvider
+- (void)configureRootFolderConfiguration:(id)c forScreenType:(NSUInteger)t layoutOptions:(NSUInteger)o {
+    %orig;
+    ITConfigureDesktop(c);
+    objc_setAssociatedObject(c, &ITDesktopConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+%end
+%end
+%group ITDesktopOptionsBasic
+%hook SBHDefaultIconListLayoutProvider
+- (void)configureRootFolderConfiguration:(id)c forScreenType:(NSUInteger)t {
+    %orig;
+    ITConfigureDesktop(c);
+    objc_setAssociatedObject(c, &ITDesktopConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+%end
+%end
 %group ITBuildGrid
 %hook SBHDefaultIconListLayoutProvider
 - (id)makeLayoutForIconLocation:(id)location {
-    BOOL previous = ITBuildingFolder;
-    ITBuildingFolder = ITFolderLocation(location);
+    BOOL previous = ITBuildingFolder, previousRoot = ITBuildingRoot;
+    ITBuildingFolder = ITFolderEnabled && ITFolderLocation(location);
+    ITBuildingRoot = ITDesktopEnabled && ITDesktopLocation(location);
     @try { return %orig; }
-    @finally { ITBuildingFolder = previous; }
+    @finally { ITBuildingFolder = previous; ITBuildingRoot = previousRoot; }
 }
 %end
 %hook SBIconListGridLayout
 - (instancetype)initWithLayoutConfiguration:(id)configuration {
-    if (ITBuildingFolder) {
-        ITConfigure(configuration);
-    }
+    if (ITBuildingFolder) ITConfigure(configuration);
+    else if (ITBuildingRoot) ITConfigureDesktop(configuration);
     return %orig;
 }
 %end
@@ -97,11 +150,17 @@ static char ITChecked;
 %hook SBHDefaultIconListLayoutProvider
 - (id)layoutForIconLocation:(id)location {
     ITLayoutAPI *layout = %orig;
-    if (!ITFolderLocation(location) || ![layout respondsToSelector:@selector(layoutConfiguration)]) return layout;
+    BOOL desktop = ITDesktopEnabled && ITDesktopLocation(location);
+    if ((!desktop && !(ITFolderEnabled && ITFolderLocation(location))) || ![layout respondsToSelector:@selector(layoutConfiguration)]) return layout;
     if (objc_getAssociatedObject(layout, &ITChecked)) return layout;
     SBIconListGridLayoutConfiguration *c = [layout layoutConfiguration];
     if (![c respondsToSelector:@selector(numberOfPortraitColumns)] || ![c respondsToSelector:@selector(numberOfPortraitRows)]) return layout;
     objc_setAssociatedObject(layout, &ITChecked, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (desktop) {
+        ITConfigureDesktop(c);
+        return layout;
+    }
+    if (objc_getAssociatedObject(c, &ITDesktopConfiguredKey)) return layout;
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x != (NSUInteger)grid.x || y != (NSUInteger)grid.y) ITConfigure(c);
     else ITScaleGridConfig(c);
@@ -254,12 +313,16 @@ static void ITRemoveLayerScale(SBIconView *view) {
     objc_setAssociatedObject(view, &ITLayerBase, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &ITLayerApplied, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-static void ITApplySublayerScale(SBIconView *view) {
+static void ITApplySublayerScale(SBIconView *view, CGFloat factor) {
     CALayer *layer = view.layer;
     NSValue *last = objc_getAssociatedObject(view, &ITContentApplied);
     CATransform3D current = layer.sublayerTransform;
-    if (last && CATransform3DEqualToTransform(current, last.CATransform3DValue)) return;
-    CATransform3D target = CATransform3DScale(current, ITScale, ITScale, 1);
+    if (last && CATransform3DEqualToTransform(current, last.CATransform3DValue)) {
+        NSValue *base = objc_getAssociatedObject(view, &ITContentBase);
+        if (base) current = base.CATransform3DValue;
+    }
+    CATransform3D target = CATransform3DScale(current, factor, factor, 1);
+    if (CATransform3DEqualToTransform(layer.sublayerTransform, target)) return;
     objc_setAssociatedObject(view, &ITContentBase, [NSValue valueWithCATransform3D:current], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &ITContentApplied, [NSValue valueWithCATransform3D:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -279,15 +342,29 @@ static void ITApplyLayerScale(SBIconView *view) {
     [CATransaction commit];
 }
 static void ITScaleContents(SBIconView *view, BOOL inside) {
-    if (ITNativeScale || ITScale == 1.0) return;
-    if (!inside) {
+    if (ITNativeScale || (!ITDesktopEnabled && ITScale == 1.0)) return;
+    if (!inside || ITScale == 1.0) {
         ITRemoveLayerScale(view);
+        if (!inside && ITDesktopEnabled && [view respondsToSelector:@selector(location)] && ITDesktopLocation(view.location)) {
+            for (UIView *p = view.superview; p; p = p.superview) {
+                if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] || [p isKindOfClass:ITFolderList]) break;
+                if ([p isKindOfClass:ITRootList]) {
+                    CGFloat fit = (CGRectGetWidth(p.bounds) - 16.0) / ITDesktopGrid.x - 4.0;
+                    CGFloat w = CGRectGetWidth(view.bounds);
+                    if (w > 0 && w <= 90 && fit > 0) {
+                        CGFloat scale = MIN(ITDesktopFactor, fit / w);
+                        if (scale < 1.0) { ITApplySublayerScale(view, scale); return; }
+                    }
+                    break;
+                }
+            }
+        }
         ITRemoveSublayerScale(view);
         return;
     }
     if (ITZoomFresh(view)) {
         ITRemoveLayerScale(view);
-        ITApplySublayerScale(view);
+        ITApplySublayerScale(view, ITScale);
     } else {
         ITRemoveSublayerScale(view);
         ITApplyLayerScale(view);
@@ -1069,7 +1146,23 @@ static void ITBootDiag(void) {
             }
         }
         ITScale = grid.percent / 100.0;
-        if ((prefs[@"folderX"] || prefs[@"folderY"]) && [provider instancesRespondToSelector:@selector(layoutForIconLocation:)]) {
+        ITFolderEnabled = prefs[@"folderX"] || prefs[@"folderY"];
+        ITDesktopEnabled = ITHasDesktopGrid(prefs);
+        ITDesktopGrid = ITReadDesktopGrid(prefs);
+        ITDesktopFactor = ITDesktopGrid.percent / 100.0;
+        if (ITDesktopEnabled) {
+            BOOL hookedRootGrid = NO;
+            if ([provider instancesRespondToSelector:@selector(configureRootFolderConfiguration:forScreenType:layoutOptions:)]) {
+                %init(ITDesktopOptionsWithOptions);
+                hookedRootGrid = YES;
+            }
+            if ([provider instancesRespondToSelector:@selector(configureRootFolderConfiguration:forScreenType:)]) {
+                %init(ITDesktopOptionsBasic);
+                hookedRootGrid = YES;
+            }
+            if (!hookedRootGrid) ITDesktopEnabled = NO;
+        }
+        if ((ITFolderEnabled || ITDesktopEnabled) && [provider instancesRespondToSelector:@selector(layoutForIconLocation:)]) {
             if ([provider instancesRespondToSelector:@selector(makeLayoutForIconLocation:)] && [NSClassFromString(@"SBIconListGridLayout") instancesRespondToSelector:@selector(initWithLayoutConfiguration:)]) {
                 %init(ITBuildGrid);
             }
@@ -1122,7 +1215,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.69] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.70] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;

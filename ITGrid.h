@@ -10,7 +10,7 @@ static inline NSString *ITPathIdentity(NSString *side, const void *address) {
     Dl_info image = {0};
     dladdr(address, &image);
     NSMutableString *text = [NSMutableString stringWithFormat:
-        @"[PATH IDENTITY v0.7.69 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
+        @"[PATH IDENTITY v0.7.70 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
         side, NSDate.date, NSProcessInfo.processInfo.processName, getpid(),
         (unsigned)getuid(), (unsigned)geteuid(), NSBundle.mainBundle.executablePath,
         image.dli_fname ?: "?"];
@@ -47,6 +47,18 @@ typedef struct { NSInteger x, y, percent; } ITGrid;
 static inline NSInteger ITNumber(id v, NSInteger lo, NSInteger hi, NSInteger fallback) {
     NSInteger n = [v isKindOfClass:NSNumber.class] ? [v integerValue] : 0;
     return n >= lo && n <= hi ? n : fallback;
+}
+// Desktop preferences are independent of folder capacity and opt in on first edit.
+static inline BOOL ITHasDesktopGrid(NSDictionary *p) {
+    return ITNumber(p[@"desktopX"],4,7,0) && ITNumber(p[@"desktopY"],4,7,0);
+}
+static inline ITGrid ITReadDesktopGrid(NSDictionary *p) {
+    return (ITGrid){ITNumber(p[@"desktopX"],4,7,4), ITNumber(p[@"desktopY"],4,7,6),
+                    ITNumber(p[@"desktopIconPercent"],50,100,100)};
+}
+static inline NSUInteger ITDesktopCapacity(NSDictionary *p) {
+    ITGrid desktop = ITReadDesktopGrid(p);
+    return (NSUInteger)(desktop.x * desktop.y);
 }
 static inline ITGrid ITReadGrid(NSDictionary *prefs) {
     NSInteger old = ITNumber(prefs[@"folderPageSize"],1,36,9);

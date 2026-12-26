@@ -43,7 +43,7 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>布局大小</string>
-			<key>footerText</key><string>X 为列数，Y 为行数。拖动自动保存，点右上角「应用」后生效。文件夹外框大小不变。</string>
+			<key>footerText</key><string>X 为列数，Y 为行数。本组分别设置文件夹图标与桌面图标；桌面范围为 4–7 列、4–7 行，Dock 不变。拖动自动保存，点右上角「应用」后生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
@@ -67,6 +67,29 @@
 			<key>cellClass</key><string>ITGridSliderCell</string>
 			<key>label</key><string>大小</string>
 			<key>gridKey</key><string>folderIconPercent</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSStaticTextCell</string>
+			<key>cellClass</key><string>ITGridTitleCell</string>
+			<key>label</key><string>桌面图标</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSStaticTextCell</string>
+			<key>cellClass</key><string>ITGridSliderCell</string>
+			<key>label</key><string>X</string>
+			<key>gridKey</key><string>desktopX</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSStaticTextCell</string>
+			<key>cellClass</key><string>ITGridSliderCell</string>
+			<key>label</key><string>Y</string>
+			<key>gridKey</key><string>desktopY</string>
+		</dict>
+		<dict>
+			<key>cell</key><string>PSStaticTextCell</string>
+			<key>cellClass</key><string>ITGridSliderCell</string>
+			<key>label</key><string>大小</string>
+			<key>gridKey</key><string>desktopIconPercent</string>
 		</dict>
 		<dict>
 			<key>cell</key>

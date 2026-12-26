@@ -8,6 +8,7 @@ void ITDiagLog(NSString *fmt, ...);
 // 把 ITPrefsManager 里的文件夹配置真正写入 SpringBoard 桌面布局(IconState.plist)。
 // 返回 YES 表示文件写入成功(仍需 respring 才会显示)。
 + (BOOL)syncFoldersToIconState;
++ (NSUInteger)rootPageCapacity;
 
 // 把面板里的文件夹配置完整写一次并重启桌面。返回诊断字典。
 + (NSDictionary *)applyToHomeScreen;

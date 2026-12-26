@@ -415,7 +415,7 @@ static BOOL ITBareThreeKeyEntry(id e) {
     NSMutableArray *listIDs = [NSMutableArray array];
     ITGrid grid = ITReadGrid(settings);
     // 统一使用已解析出的 X×Y 网格容量。folderPageSize 仅作为旧版设置迁移输入，
-    // 不能在此再次覆盖：偏好文件里残留的旧值 9 会把当前 4×4 设置拆成 9/页。 
+    // 不能在此再次覆盖：偏好文件里残留的旧值 9 会把当前 4×4 设置拆成 9/页。
     NSUInteger capacity = MAX((NSUInteger)1, (NSUInteger)(grid.x * grid.y));
     for (NSUInteger i = 0; i < entries.count; i += capacity) {
         [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(capacity, entries.count - i))] mutableCopy]];
@@ -591,6 +591,18 @@ static BOOL ITBareThreeKeyEntry(id e) {
     return [next writeToFile:path atomically:YES] ? nil : @"同步记录保存失败";
 }
 
++ (NSUInteger)rootPageCapacity {
+    NSDictionary *prefs = [ITPrefsManager readPrefs];
+    if (ITHasDesktopGrid(prefs)) return ITDesktopCapacity(prefs);
+    NSUInteger capacity = 24;
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    for (NSArray *page in state[@"iconLists"]) {
+        NSUInteger slots = [self occupiedSlots:page];
+        if (slots != NSNotFound) capacity = MAX(capacity, slots);
+    }
+    return capacity;
+}
+
 + (BOOL)syncFoldersToIconState {
     return [self syncExpected:nil plan:nil];
 }
@@ -598,6 +610,7 @@ static BOOL ITBareThreeKeyEntry(id e) {
 + (BOOL)syncExpected:(NSDictionary *)expected plan:(NSArray *)plan {
     ITLastSync = nil;
     NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+    NSDictionary *settings = [ITPrefsManager readPrefs];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *path = [self iconStatePath];
@@ -638,11 +651,12 @@ static BOOL ITBareThreeKeyEntry(id e) {
     // Root pages and open-folder pages have independent capacities. Preserve the
     // observed root-page capacity; this is a packing heuristic, not a runtime grid metric.
     NSUInteger pageCapacity = 24;
-    for (NSArray *page in cur[@"iconLists"]) {
+    if (ITHasDesktopGrid(settings)) pageCapacity = ITDesktopCapacity(settings);
+    else for (NSArray *page in cur[@"iconLists"]) {
         NSUInteger slots = [self occupiedSlots:page];
         if (slots != NSNotFound) pageCapacity = MAX(pageCapacity, slots);
     }
-    diag[@"capacitySource"] = @"rootObservedFallback24";
+    diag[@"capacitySource"] = ITHasDesktopGrid(settings) ? @"desktopGridPreference" : @"rootObservedFallback24";
     diag[@"inferredPageCapacity"] = @(pageCapacity);
 
     // 真机 app 条目是字符串还是字典?探测一个样本。
@@ -717,7 +731,6 @@ static BOOL ITBareThreeKeyEntry(id e) {
     }
     allSelected = allSelectedValid;
     if (missing.count) diag[@"skippedMissing"] = missing.array;
-    NSDictionary *settings = [ITPrefsManager readPrefs];
     NSMutableSet *managed = plan ? [NSMutableSet set] : [NSMutableSet setWithArray:settings[@"managedIDs"] ?: @[]];
     if (!plan && [settings[@"pendingRemovals"] isKindOfClass:NSArray.class]) [managed addObjectsFromArray:settings[@"pendingRemovals"]];
     for (NSDictionary *f in folders) [managed addObject:f[@"id"]];
@@ -1038,14 +1051,15 @@ static BOOL ITBareThreeKeyEntry(id e) {
     if (![pages isKindOfClass:NSArray.class] || !pages.count) return nil;
     if (ids && (![ids isKindOfClass:NSArray.class] || ids.count != pages.count || [NSSet setWithArray:ids].count != ids.count)) return nil;
     // Keep every widget and its preceding slots fixed. Reserve those slots on later pages.
+    NSDictionary *prefs = [ITPrefsManager readPrefs];
     NSMutableArray *queue = [NSMutableArray array], *sources = [NSMutableArray array];
     NSMutableArray *limits = [NSMutableArray array], *minimums = [NSMutableArray array];
-    NSUInteger reserved = 0, capacity = 24;
+    NSUInteger capacity = ITHasDesktopGrid(prefs) ? ITDesktopCapacity(prefs) : [self rootPageCapacity];
+    NSUInteger reserved = 0;
     for (NSArray *page in pages) {
         if (![page isKindOfClass:NSArray.class]) return nil;
         NSUInteger used = [self occupiedSlots:page];
-        if (used == NSNotFound) return nil;
-        capacity = MAX(capacity, used);
+        if (used == NSNotFound || used > capacity) return nil;
         NSUInteger movable = 0, minimum = 0;
         for (id item in page) {
             if ([item isKindOfClass:NSDictionary.class] && item[@"gridSize"]) { minimum = movable; continue; }
@@ -1097,6 +1111,8 @@ static BOOL ITBareThreeKeyEntry(id e) {
 }
 
 + (NSDictionary *)scatterPlan {
+    NSDictionary *settings = [ITPrefsManager readPrefs];
+    NSUInteger pageCapacity = ITHasDesktopGrid(settings) ? ITDesktopCapacity(settings) : [self rootPageCapacity];
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
     NSArray *original = state[@"iconLists"];
     if (![original isKindOfClass:NSArray.class]) return nil;
@@ -1123,7 +1139,7 @@ static BOOL ITBareThreeKeyEntry(id e) {
         }
     }
     if (!count) return @{@"count":@0};
-    [self appendFolders:icons toPages:pages capacity:24 landing:nil];
+    [self appendFolders:icons toPages:pages capacity:pageCapacity landing:nil];
     next[@"iconLists"] = pages;
     id ids = state[@"listUniqueIdentifiers"];
     if (ids) {

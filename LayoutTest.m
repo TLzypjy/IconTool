@@ -180,6 +180,17 @@ int main(void) { @autoreleasepool {
     assert(regressionSheets.count==3);
     assert([regressionSheets[0] count]==16 && [regressionSheets[1] count]==16 && [regressionSheets[2] count]==8);
     NSLog(@"PASS 64 grid combinations, stale legacy capacity ignored, and scale endpoints");
+    for (NSInteger dx=4;dx<=7;dx++) for (NSInteger dy=4;dy<=7;dy++) {
+        NSDictionary *desktopPrefs = @{@"desktopX":@(dx),@"desktopY":@(dy),@"desktopIconPercent":@70,
+                                       @"folderX":@3,@"folderY":@5,@"folderIconPercent":@60};
+        ITGrid desktop = ITReadDesktopGrid(desktopPrefs), folder = ITReadGrid(desktopPrefs);
+        assert(ITHasDesktopGrid(desktopPrefs));
+        assert(desktop.x==dx && desktop.y==dy && desktop.percent==70);
+        assert(ITDesktopCapacity(desktopPrefs)==(NSUInteger)(dx*dy));
+        assert(folder.x==3 && folder.y==5 && folder.percent==60);
+    }
+    assert(!ITHasDesktopGrid(@{@"folderX":@5,@"folderY":@6}));
+    NSLog(@"PASS 16 desktop grids, independent folder grid and unchanged Dock data");
     NSDictionary *secondFolder = @{@"listType":@"folder",@"iconLists":@[@[@"ShortID"],@[@"clip"]]};
     NSDictionary *beforeScatter = @{@"iconLists":@[@[widget,@"loose",native,secondFolder]],@"buttonBar":dock,@"listUniqueIdentifiers":@[@"first"]};
     assert([beforeScatter writeToFile:path atomically:YES]);

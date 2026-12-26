@@ -66,23 +66,25 @@
     [super refreshCellContentsWithSpecifier:spec];
     if (!_gridSlider) return;
     self.gridKey = [spec propertyForKey:@"gridKey"];
-    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
-    ITGrid g = ITReadGrid([ITPrefsManager readPrefs]);
-    _gridSlider.minimumValue = scale ? 0.5f : 3.0f;
-    _gridSlider.maximumValue = scale ? 1.0f : 5.0f;
-    _gridSlider.value = scale ? g.percent/100.0 : ([_gridKey isEqual:@"folderX"] ? g.x : g.y);
+    BOOL desktop = [_gridKey hasPrefix:@"desktop"];
+    BOOL scale = [_gridKey hasSuffix:@"IconPercent"], column = [_gridKey hasSuffix:@"X"];
+    NSDictionary *prefs = [ITPrefsManager readPrefs];
+    ITGrid g = desktop ? ITReadDesktopGrid(prefs) : ITReadGrid(prefs);
+    _gridSlider.minimumValue = scale ? 0.5f : (desktop ? 4.0f : 3.0f);
+    _gridSlider.maximumValue = scale ? 1.0f : (desktop ? 7.0f : 5.0f);
+    _gridSlider.value = scale ? g.percent/100.0 : (column ? g.x : g.y);
     self.textLabel.text = spec.name;
-    _gridSlider.accessibilityLabel = scale ? @"文件夹图标大小" : ([_gridKey isEqual:@"folderX"] ? @"文件夹图标列数" : @"文件夹图标行数");
+    _gridSlider.accessibilityLabel = [NSString stringWithFormat:@"%@%@", desktop ? @"桌面图标" : @"文件夹图标", scale ? @"大小" : (column ? @"列数" : @"行数")];
     [self showGridValue];
 }
 - (void)showGridValue {
-    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
+    BOOL scale = [_gridKey hasSuffix:@"IconPercent"];
     _gridValue.text = scale ? [NSString stringWithFormat:@"%.2f×",_gridSlider.value] : [NSString stringWithFormat:@"%.0f",_gridSlider.value];
     _gridSlider.accessibilityValue = _gridValue.text;
 }
 - (void)gridChanged:(UISlider *)sender {
     if (!_gridKey.length) return;
-    BOOL scale = [_gridKey isEqual:@"folderIconPercent"];
+    BOOL scale = [_gridKey hasSuffix:@"IconPercent"];
     NSInteger val = scale ? lroundf(sender.value*20)*5 : lroundf(sender.value);
     sender.value = scale ? val/100.0 : val;
     [self showGridValue];
@@ -90,10 +92,19 @@
 }
 - (void)commitGrid:(UISlider *)sender {
     if (!_gridKey.length) return;
-    NSInteger val = [_gridKey isEqual:@"folderIconPercent"] ? lroundf(sender.value*20)*5 : lroundf(sender.value);
+    NSInteger val = [_gridKey hasSuffix:@"IconPercent"] ? lroundf(sender.value*20)*5 : lroundf(sender.value);
     NSMutableDictionary *p = [ITPrefsManager readPrefs];
     BOOL changed = ![p[_gridKey] isEqual:@(val)];
     if (changed) p[_gridKey] = @(val);
+    if ([_gridKey hasPrefix:@"desktop"]) {
+        if (!changed && ITHasDesktopGrid(p)) return;
+        ITGrid desktop = ITReadDesktopGrid(p);
+        p[@"desktopX"] = @(desktop.x);
+        p[@"desktopY"] = @(desktop.y);
+        p[@"desktopIconPercent"] = @(desktop.percent);
+        [ITPrefsManager writePrefs:p];
+        return;
+    }
     ITGrid grid = ITReadGrid(p);
     BOOL gridFieldsChanged = ![p[@"folderX"] isEqual:@(grid.x)] ||
         ![p[@"folderY"] isEqual:@(grid.y)] ||
@@ -370,7 +381,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.69"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.70"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -739,7 +750,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.69\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.70\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {
