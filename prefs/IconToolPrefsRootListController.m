@@ -77,11 +77,18 @@
     if (!_gridKey.length) return;
     NSInteger val = [_gridKey isEqual:@"folderIconPercent"] ? lroundf(sender.value*20)*5 : lroundf(sender.value);
     NSMutableDictionary *p = [ITPrefsManager readPrefs];
-    if ([p[_gridKey] isEqual:@(val)]) return;
-    p[_gridKey] = @(val);
+    BOOL changed = ![p[_gridKey] isEqual:@(val)];
+    if (changed) p[_gridKey] = @(val);
     ITGrid grid = ITReadGrid(p);
-    p[@"folderX"] = @(grid.x); p[@"folderY"] = @(grid.y);
-    p[@"folderPageSize"] = @(grid.x*grid.y);
+    BOOL gridFieldsChanged = ![p[@"folderX"] isEqual:@(grid.x)] ||
+        ![p[@"folderY"] isEqual:@(grid.y)] ||
+        ![p[@"folderPageSize"] isEqual:@(grid.x * grid.y)];
+    // 滑块的 ValueChanged 会先落盘；松手回调此时 val 已相等，但兼容容量字段
+    // 可能还是旧值。每次提交都把 X/Y 与乘积容量归一化，避免 4x4 配置残留 9。
+    if (!changed && !gridFieldsChanged) return;
+    p[@"folderX"] = @(grid.x);
+    p[@"folderY"] = @(grid.y);
+    p[@"folderPageSize"] = @(grid.x * grid.y);
     if (!p[@"folders"]) p[@"folders"] = @[];
     [ITPrefsManager writePrefs:p];
 }
@@ -311,7 +318,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.62"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.63"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -664,7 +671,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.62\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.63\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {

@@ -10,7 +10,7 @@ static inline NSString *ITPathIdentity(NSString *side, const void *address) {
     Dl_info image = {0};
     dladdr(address, &image);
     NSMutableString *text = [NSMutableString stringWithFormat:
-        @"[PATH IDENTITY v0.7.62 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
+        @"[PATH IDENTITY v0.7.63 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
         side, NSDate.date, NSProcessInfo.processInfo.processName, getpid(),
         (unsigned)getuid(), (unsigned)geteuid(), NSBundle.mainBundle.executablePath,
         image.dli_fname ?: "?"];
@@ -52,5 +52,11 @@ static inline ITGrid ITReadGrid(NSDictionary *prefs) {
     NSInteger old = ITNumber(prefs[@"folderPageSize"],1,36,9);
     NSInteger cols = 3, rows = 3;
     for (NSInteger i=1;i<=8;i++) if (old%i==0 && old/i<=8 && i>=old/i) { cols=i; rows=old/i; break; }
-    return (ITGrid){ITNumber(prefs[@"folderX"],1,8,cols),ITNumber(prefs[@"folderY"],1,8,rows),ITNumber(prefs[@"folderIconPercent"],50,150,100)};
+    NSInteger explicitX = ITNumber(prefs[@"folderX"],1,8,0);
+    NSInteger explicitY = ITNumber(prefs[@"folderY"],1,8,0);
+    // X/Y 是当前设置的权威值；pageSize 只负责旧版迁移/兼容。
+    // 若只存在一条显式轴，按旧容量推导另一条；两条都有时绝不让旧 9 覆盖 4×4。
+    NSInteger x = explicitX ?: (explicitY ? MAX(1, old / explicitY) : cols);
+    NSInteger y = explicitY ?: (explicitX ? MAX(1, old / explicitX) : rows);
+    return (ITGrid){MIN(x,8),MIN(y,8),ITNumber(prefs[@"folderIconPercent"],50,150,100)};
 }

@@ -686,7 +686,7 @@ static void ITLogDockLayout(id view) {
 %end
 // 不再缩放/圆角裁切封面网格容器：容器含多页布局，缩放会让可见页偏左上（4×4 空右列、5×5 裁角）。
 // 封面留白统一由 ITPreview 在缩略图中处理，保证和关闭动画落点使用同一套 span。
-// 0.7.62: 撤销 0.7.54 起对 _crossfadeScalingView 的逐帧 transform 缩放(factor 0.72~1.0)。
+// 0.7.63: 撤销 0.7.54 起对 _crossfadeScalingView 的逐帧 transform 缩放(factor 0.72~1.0)。
 // 这个 factor 会在一轮开合里把这个视图改小多次: prepare 瞬间压到 72 个百分点、关闭收尾前
 // 被 a=0 的尾部回调再压回 72, 而关闭末段又停在 100, 每次都是肉眼可见的跳动/抖动;
 // 系统自己在 prepare 时已经把它摆成图标尺寸(base约 0.194, 64pt), 开合过程由系统自己
@@ -697,7 +697,7 @@ static void ITLogDockLayout(id view) {
 //      突然放大/错位的那一帧), 此时还原成 base + 清理前的 anchorPoint/position,
 //      让图标停在图标尺寸, 与静态封面无缝衔接。
 static char ITCrossBaseKey;
-// 0.7.62 诊断探针(只读): 把开合动画每个阶段的真实屏幕坐标、transform、presentationLayer 记下来。
+// 0.7.63 诊断探针(只读): 把开合动画每个阶段的真实屏幕坐标、transform、presentationLayer 记下来。
 static NSString *ITRectStr(UIView *v) {
     if (!v || !v.window) return @"nil";
     return NSStringFromCGRect([v convertRect:v.bounds toView:nil]);
@@ -753,7 +753,7 @@ static void ITCaptureCrossBase(SBFolderIconImageView *host) {
     ITCaptureCrossBase(self);
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS SNAP] phase=prepare %@\n", ITCrossSnap(self)]);
 }
-// 0.7.62: 仅记录系统自己的 fraction 回调与那一刻的真实几何, 不修改任何属性。
+// 0.7.63: 仅记录系统自己的 fraction 回调与那一刻的真实几何, 不修改任何属性。
 - (void)setFloatyFolderCrossfadeFraction:(double)fraction {
     %orig;
     ITDiagWriteString([NSString stringWithFormat:@"[CROSS F] frac=%.3f %@\n", fraction, ITCrossSnap(self)]);
@@ -837,7 +837,7 @@ static NSString *ITViewChain(UIView *view) {
     // 文件夹仍打开 = 打开动画完成 → 不干预, 让系统复位 1.0(展开后的全尺寸网格);
     // 文件夹已关闭 = 关闭动画完成 → 还原成图标基准尺寸 base。
     BOOL restored = NO;
-    // 0.7.62: 关闭收尾还原的目标是 prepare 时系统自己设的图标尺寸基准(baseVal),
+    // 0.7.63: 关闭收尾还原的目标是 prepare 时系统自己设的图标尺寸基准(baseVal),
     // 而不是清理前的 transform——已经不再逐帧改 transform, 两者正常情况下相同,
     // 取 base 可保证即使收尾回调里系统已经动过 transform, 落点仍是图标大小。
     // anchorPoint/position 用清理前的值(图标内居中 32,32), 避免系统复位后用非中心锚点缩放偏向左上。
@@ -1100,7 +1100,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.62] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.63] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;

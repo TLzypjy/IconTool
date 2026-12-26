@@ -414,8 +414,9 @@ static BOOL ITBareThreeKeyEntry(id e) {
     NSMutableArray *lists = [NSMutableArray array];
     NSMutableArray *listIDs = [NSMutableArray array];
     ITGrid grid = ITReadGrid(settings);
-    NSUInteger capacity = grid.x * grid.y;
-    if (!settings[@"folderX"] && !settings[@"folderY"]) capacity = ITNumber(settings[@"folderPageSize"],1,36,9);
+    // 统一使用已解析出的 X×Y 网格容量。folderPageSize 仅作为旧版设置迁移输入，
+    // 不能在此再次覆盖：偏好文件里残留的旧值 9 会把当前 4×4 设置拆成 9/页。 
+    NSUInteger capacity = MAX((NSUInteger)1, (NSUInteger)(grid.x * grid.y));
     for (NSUInteger i = 0; i < entries.count; i += capacity) {
         [lists addObject:[[entries subarrayWithRange:NSMakeRange(i, MIN(capacity, entries.count - i))] mutableCopy]];
         [listIDs addObject:NSUUID.UUID.UUIDString];

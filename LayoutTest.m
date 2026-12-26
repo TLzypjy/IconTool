@@ -160,7 +160,7 @@ int main(void) { @autoreleasepool {
     for (NSDictionary *f in [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0]) assert([f[@"iconLists"][0] count]==16);
     NSLog(@"PASS page capacities, order and automatic organization");
     for (int x=1;x<=8;x++) for (int y=1;y<=8;y++) {
-        gridPrefs = @{@"folderX":@(x),@"folderY":@(y),@"folderIconPercent":@(x==1?50:150)};
+        gridPrefs = @{@"folderX":@(x),@"folderY":@(y),@"folderPageSize":@9,@"folderIconPercent":@(x==1?50:150)};
         ITGrid grid = ITReadGrid(gridPrefs);
         assert(grid.x==x && grid.y==y && grid.percent==(x==1?50:150));
         assert([many writeToFile:path atomically:YES] && [LayoutTest syncFoldersToIconState]);
@@ -170,7 +170,15 @@ int main(void) { @autoreleasepool {
         for (NSArray *sheet in sheets) { assert(sheet.count<=x*y); [joined addObjectsFromArray:sheet]; }
         assert([joined isEqual:pool]);
     }
-    NSLog(@"PASS 64 grid combinations and scale endpoints");
+    // Legacy compatibility: even when old folderPageSize=9 remains on disk,
+    // explicit current 4x4 X/Y must pack exactly 16 applications per page.
+    gridPrefs = @{@"folderX":@4,@"folderY":@4,@"folderPageSize":@9,@"folderIconPercent":@70};
+    folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"旧容量回归",@"apps":pool}] mutableCopy];
+    assert([many writeToFile:path atomically:YES] && [LayoutTest syncFoldersToIconState]);
+    NSArray *regressionSheets = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0][0][@"iconLists"];
+    assert(regressionSheets.count==3);
+    assert([regressionSheets[0] count]==16 && [regressionSheets[1] count]==16 && [regressionSheets[2] count]==8);
+    NSLog(@"PASS 64 grid combinations, stale legacy capacity ignored, and scale endpoints");
     NSDictionary *secondFolder = @{@"listType":@"folder",@"iconLists":@[@[@"ShortID"],@[@"clip"]]};
     NSDictionary *beforeScatter = @{@"iconLists":@[@[widget,@"loose",native,secondFolder]],@"buttonBar":dock,@"listUniqueIdentifiers":@[@"first"]};
     assert([beforeScatter writeToFile:path atomically:YES]);
