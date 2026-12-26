@@ -31,6 +31,8 @@ void ITDiagLog(NSString *fmt, ...);
 + (NSDictionary *)organizationPlan:(NSUInteger)count labels:(NSDictionary *)labels;
 + (NSString *)commitPlan:(NSDictionary *)plan;
 + (NSSet *)homeScreenBundleIDs;
++ (NSDictionary *)compactDesktopPlan;
++ (NSString *)commitCompactDesktop:(NSDictionary *)plan;
 + (NSDictionary *)scatterPlan;
 + (NSString *)commitScatter:(NSDictionary *)plan;
 + (BOOL)restartDesktop;

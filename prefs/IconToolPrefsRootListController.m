@@ -333,7 +333,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.66"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.67"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -382,6 +382,22 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
         dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:err]; });
     }]];
     [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)it_compactDesktop:(PSSpecifier *)sender {
+    NSDictionary *plan = [ITIconStateManager compactDesktopPlan];
+    if (!plan) { [self it_snapshotResult:@"桌面读取失败或包含未识别的布局，未做更改。"] ; return; }
+    if ([plan[@"state"] isEqual:plan[@"next"]]) { [self it_snapshotResult:@"没有可以向前补位的图标或多余空白尾页。"] ; return; }
+    NSString *message = [NSString stringWithFormat:@"按原顺序向前移动 %@ 个图标或文件夹，桌面从 %@ 页变为 %@ 页。\n\n保留 Dock、小组件位置及文件夹内容，不额外备份。确认后重启桌面。",plan[@"moved"],plan[@"before"],plan[@"after"]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"桌面整理" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) owner = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"确认整理" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *error = [ITIconStateManager commitCompactDesktop:plan];
+        if (!error && ![ITIconStateManager restartDesktop]) error = @"已整理，请手动重启桌面。";
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{ [owner it_snapshotResult:error]; });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)it_organize:(PSSpecifier *)sender {
@@ -686,7 +702,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.66\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.67\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {

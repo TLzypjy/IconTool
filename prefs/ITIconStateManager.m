@@ -1032,6 +1032,70 @@ static BOOL ITBareThreeKeyEntry(id e) {
     return nil;
 }
 
++ (NSDictionary *)compactDesktopPlan {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
+    NSArray *pages = state[@"iconLists"], *ids = state[@"listUniqueIdentifiers"];
+    if (![pages isKindOfClass:NSArray.class] || !pages.count) return nil;
+    if (ids && (![ids isKindOfClass:NSArray.class] || ids.count != pages.count || [NSSet setWithArray:ids].count != ids.count)) return nil;
+    // Keep every widget and its preceding slots fixed. Reserve those slots on later pages.
+    NSMutableArray *queue = [NSMutableArray array], *sources = [NSMutableArray array];
+    NSMutableArray *limits = [NSMutableArray array], *minimums = [NSMutableArray array];
+    NSUInteger reserved = 0, capacity = 24;
+    for (NSArray *page in pages) {
+        if (![page isKindOfClass:NSArray.class]) return nil;
+        NSUInteger used = [self occupiedSlots:page];
+        if (used == NSNotFound) return nil;
+        capacity = MAX(capacity, used);
+        NSUInteger movable = 0, minimum = 0;
+        for (id item in page) {
+            if ([item isKindOfClass:NSDictionary.class] && item[@"gridSize"]) { minimum = movable; continue; }
+            if (![item isKindOfClass:NSDictionary.class] && ![item isKindOfClass:NSString.class]) return nil;
+            if (![self isFolderEntry:item] && ![self bundleIDOfEntry:item].length) return nil;
+            [queue addObject:item]; [sources addObject:@(limits.count)]; movable++;
+        }
+        [limits addObject:@(used - movable)]; [minimums addObject:@(minimum)]; reserved += minimum;
+    }
+    NSMutableArray *result = [NSMutableArray array], *check = [NSMutableArray array];
+    NSUInteger cursor = 0, moved = 0;
+    for (NSUInteger i = 0; i < pages.count; i++) {
+        NSUInteger required = [minimums[i] unsignedIntegerValue];
+        reserved -= required;
+        if (queue.count - cursor < reserved + required) return nil;
+        NSUInteger take = MIN(capacity - [limits[i] unsignedIntegerValue], queue.count - cursor - reserved);
+        NSMutableArray *dest = [NSMutableArray array];
+        // Preserve widget indices and fill every other slot in global order.
+        NSUInteger start = cursor;
+        for (id item in pages[i]) {
+            if ([item isKindOfClass:NSDictionary.class] && item[@"gridSize"]) [dest addObject:item];
+            else if (cursor - start < take) [dest addObject:queue[cursor++]];
+        }
+        while (cursor - start < take) [dest addObject:queue[cursor++]];
+        for (NSUInteger j = start; j < cursor; j++) if ([sources[j] unsignedIntegerValue] != i) moved++;
+        if ([self occupiedSlots:dest] > capacity) return nil;
+        for (id item in dest) if (![item isKindOfClass:NSDictionary.class] || !item[@"gridSize"]) [check addObject:item];
+        [result addObject:dest];
+    }
+    if (![check isEqual:queue]) return nil;
+    while (result.count > 1 && ![result.lastObject count]) [result removeLastObject];
+    NSMutableDictionary *next = [state mutableCopy];
+    next[@"iconLists"] = result;
+    if (ids) next[@"listUniqueIdentifiers"] = [ids subarrayWithRange:NSMakeRange(0,result.count)];
+    return @{@"state":state,@"next":next,@"moved":@(moved),@"before":@(pages.count),@"after":@(result.count)};
+}
+
++ (NSString *)commitCompactDesktop:(NSDictionary *)plan {
+    NSString *path = [self iconStatePath];
+    NSDictionary *next = plan[@"next"], *state = plan[@"state"];
+    if (!next || !state || [state isEqual:next] || ![[self compactDesktopPlan] isEqual:plan] ||
+        ![(state[@"buttonBar"] ?: @[]) isEqual:(next[@"buttonBar"] ?: @[])]) return @"桌面已变化，请重新点击桌面整理。";
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:next format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
+    if (!data || ![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:state]) return @"桌面已变化或布局无效，未整理。";
+    if (![data writeToFile:path options:NSDataWritingAtomic error:NULL]) return @"桌面写入失败，未整理。";
+    if (![[NSDictionary dictionaryWithContentsOfFile:path] isEqual:next]) return @"桌面回读校验失败，未重启。";
+    [self updateDesiredIconStateWithPages:next[@"iconLists"] pageIDs:next[@"listUniqueIdentifiers"]];
+    return nil;
+}
+
 + (NSDictionary *)scatterPlan {
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:[self iconStatePath]];
     NSArray *original = state[@"iconLists"];
