@@ -536,9 +536,28 @@ static BOOL ITZoomLandingTarget(UIView *view) {
     }
     return YES;
 }
-static CGRect ITLanding(UIView *view, CGRect frame) {
-    CGRect bounds = view.bounds;
+// The visible-image API returns offsets relative to the scaled image, not the label-bearing cell.
+static UIView *ITLandingImage(UIView *v, NSUInteger depth) {
+    if ([v isKindOfClass:NSClassFromString(@"SBFolderIconImageView")]) return v;
+    if (!depth) return nil;
+    for (UIView *child in v.subviews) {
+        UIView *match = ITLandingImage(child, depth - 1);
+        if (match) return match;
+    }
+    return nil;
+}
+static CGRect ITLandingInSpace(UIView *view, CGRect frame, BOOL relative) {
     if (!ITZoomLandingTarget(view) || CGRectIsEmpty(frame)) return frame;
+    CGRect bounds = view.bounds;
+    if ([view isKindOfClass:ITIconClass]) {
+        UIView *image = ITLandingImage(view, 4);
+        if (!image) return frame;
+        CGRect rect = [image convertRect:image.bounds toView:view];
+        if (CGRectIsEmpty(rect) || CGRectIsInfinite(rect) || !isfinite(rect.size.width) || !isfinite(rect.size.height)) return frame;
+        bounds = relative ? (CGRect){CGPointZero, rect.size} : rect;
+    } else if (relative) {
+        bounds.origin = CGPointZero;
+    }
     const CGFloat span = 1 - 2 * ITPreviewInset;
     // ITPreview 把格心收拢到 span，并把缩略图尺寸缩到 MIN(ITScale, span)；
     // 关闭落点必须使用完全相同的位置系数和尺寸，末帧才不会突然缩一下。
@@ -565,7 +584,7 @@ static void ITLogLanding(UIView *view, NSUInteger index, CGRect orig, CGRect lan
 - (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
+    @try { CGRect o = %orig; CGRect l = ITLandingInSpace(self, o, sel_isEqual(_cmd, @selector(visibleImageRelativeFrameForMiniIconAtIndex:))); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -575,7 +594,7 @@ static void ITLogLanding(UIView *view, NSUInteger index, CGRect orig, CGRect lan
 - (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @try { CGRect frame = %orig; return ITLandingInSpace(self, frame, sel_isEqual(_cmd, @selector(visibleImageRelativeFrameForMiniIconAtIndex:))); }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -585,7 +604,7 @@ static void ITLogLanding(UIView *view, NSUInteger index, CGRect orig, CGRect lan
 - (CGRect)frameForMiniIconAtIndexPath:(id)path {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect frame = %orig; return ITLanding(self, frame); }
+    @try { CGRect frame = %orig; return ITLandingInSpace(self, frame, sel_isEqual(_cmd, @selector(visibleImageRelativeFrameForMiniIconAtIndex:))); }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -597,13 +616,13 @@ static void ITLogLanding(UIView *view, NSUInteger index, CGRect orig, CGRect lan
 - (CGRect)frameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
+    @try { CGRect o = %orig; CGRect l = ITLandingInSpace(self, o, sel_isEqual(_cmd, @selector(visibleImageRelativeFrameForMiniIconAtIndex:))); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 - (CGRect)visibleImageRelativeFrameForMiniIconAtIndex:(NSUInteger)index {
     if (!ITInZoomCalculation || ITReadingMiniFrame) return %orig;
     ITReadingMiniFrame = YES;
-    @try { CGRect o = %orig; CGRect l = ITLanding(self, o); ITLogLanding(self, index, o, l); return l; }
+    @try { CGRect o = %orig; CGRect l = ITLandingInSpace(self, o, sel_isEqual(_cmd, @selector(visibleImageRelativeFrameForMiniIconAtIndex:))); ITLogLanding(self, index, o, l); return l; }
     @finally { ITReadingMiniFrame = NO; }
 }
 %end
@@ -843,7 +862,10 @@ static NSString *ITViewChain(UIView *view) {
     // anchorPoint/position 用清理前的值(图标内居中 32,32), 避免系统复位后用非中心锚点缩放偏向左上。
     NSValue *baseVal = scaling ? objc_getAssociatedObject(scaling, &ITCrossBaseKey) : nil;
     CGAffineTransform baseT = baseVal ? baseVal.CGAffineTransformValue : preT;
-    if (!folderOpen && scaling && !scaling.hidden && scaling.superview && scaling.window) {
+    UIView *activeScaling = nil;
+    @try { activeScaling = [self valueForKey:@"_crossfadeScalingView"]; } @catch (__unused NSException *e) {}
+    if (!folderOpen && scaling && activeScaling == scaling && !scaling.hidden &&
+        scaling.superview == self && scaling.window && ITZoomLandingTarget(self)) {
         CALayer *sl = scaling.layer;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         sl.anchorPoint = preAnchor;
@@ -1100,7 +1122,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.63] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.64] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
