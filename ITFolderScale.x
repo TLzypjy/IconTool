@@ -80,7 +80,7 @@ static BOOL ITFolderLocation(id loc) {
 static ITGrid ITDesktopGrid;
 static BOOL ITDesktopEnabled, ITFolderEnabled;
 static ITIconImageInfo ITDesktopBase;
-static CGFloat ITDesktopFactor;
+static CGFloat ITDesktopFactor, ITDesktopEffective = 1.0;
 static void ITConfigureFolderIconCover(SBIconListGridLayoutConfiguration *c) {
     if (!ITFolderEnabled || ![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] ||
         ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
@@ -126,6 +126,7 @@ static void ITConfigureDesktop(SBIconListGridLayoutConfiguration *c) {
     CGFloat width = CGRectGetWidth(UIScreen.mainScreen.bounds);
     CGFloat fit = (width - 16.0) / ITDesktopGrid.x - 4.0;
     CGFloat factor = fit > 0 ? MIN(ITDesktopFactor, fit / ITDesktopBase.size.width) : ITDesktopFactor;
+    ITDesktopEffective = factor;
     target.size.width *= factor;
     target.size.height *= factor;
     target.cornerRadius *= factor;
@@ -503,23 +504,138 @@ static void ITRefreshLoadedIcons(UIView *parent) {
 }
 %end
 %end
+static char ITLabelBaseKey;
+static void ITUpdateDesktopLabel(SBIconView *view) {
+    BOOL onRoot = NO;
+    for (UIView *p = view.superview; p; p = p.superview) {
+        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] || [p isKindOfClass:ITFolderList]) { onRoot = NO; break; }
+        if ([p isKindOfClass:ITRootList]) { onRoot = YES; break; }
+    }
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:view];
+    while (stack.count) {
+        UIView *v = [stack lastObject]; [stack removeLastObject];
+        if ([v isKindOfClass:UILabel.class]) {
+            NSValue *baseVal = objc_getAssociatedObject(v, &ITLabelBaseKey);
+            CGAffineTransform base = baseVal ? baseVal.CGAffineTransformValue : v.transform;
+            if (!baseVal) objc_setAssociatedObject(v, &ITLabelBaseKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CGAffineTransform target = onRoot && ITDesktopEnabled
+                ? CGAffineTransformScale(base, ITDesktopEffective, ITDesktopEffective) : base;
+            if (!CGAffineTransformEqualToTransform(v.transform, target)) {
+                [CATransaction begin]; [CATransaction setDisableActions:YES];
+                v.transform = target;
+                [CATransaction commit];
+            }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+}
 %hook SBIconView
 - (void)didMoveToSuperview {
     %orig;
-    if (self.superview) ITScaleContents(self, ITNeedsScale(self));
+    if (self.superview) { ITScaleContents(self, ITNeedsScale(self)); ITUpdateDesktopLabel(self); }
 }
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) ITScaleContents(self, ITNeedsScale(self));
+    if (self.window) { ITScaleContents(self, ITNeedsScale(self)); ITUpdateDesktopLabel(self); }
 }
 - (void)layoutSubviews {
     %orig;
     // 等系统完成分页布局，已应用相同比例时 ITScaleContents 直接返回。
     ITScaleContents(self, ITNeedsScale(self));
+    ITUpdateDesktopLabel(self);
 }
 %end
 
 @interface _SBIconGridWrapperView : UIImageView @end
+@interface UIImage (ITPrivateAppIcon)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)identifier format:(NSInteger)format scale:(double)scale;
+@end
+static NSString *ITEntryBundleID(id entry) {
+    if ([entry isKindOfClass:NSString.class]) return entry;
+    if ([entry isKindOfClass:NSDictionary.class]) {
+        id b = [entry objectForKey:@"bundleIdentifier"] ?: [entry objectForKey:@"displayIdentifier"];
+        if ([b isKindOfClass:NSString.class]) return b;
+    }
+    return nil;
+}
+static NSString *ITFolderUIDFromView(UIView *wrapper) {
+    for (UIView *v = wrapper.superview; v; v = v.superview) {
+        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) return nil;
+        if ([v isKindOfClass:ITIconClass]) {
+            id icon = nil;
+            @try { icon = [v valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
+            NSArray *objects = @[icon ?: [NSNull null]];
+            id folder = nil;
+            if (icon && [icon respondsToSelector:@selector(folder)]) {
+                @try { folder = [icon folder]; } @catch (__unused NSException *e) {}
+            }
+            if (folder) objects = [objects arrayByAddingObject:folder];
+            for (id obj in objects) {
+                if (![obj isKindOfClass:[NSNull class]]) {
+                    for (NSString *key in @[@"uniqueIdentifier", @"folderUniqueIdentifier"]) {
+                        id uid = nil;
+                        @try { uid = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
+                        if ([uid isKindOfClass:NSString.class] && [uid length]) return uid;
+                    }
+                }
+            }
+            return nil;
+        }
+    }
+    return nil;
+}
+static NSArray *ITFolderFirstPageBIDs(NSString *uid) {
+    if (!uid.length) return nil;
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SpringBoard/IconState.plist"];
+    NSMutableArray *containers = [state[@"iconLists"] mutableCopy] ?: [NSMutableArray array];
+    if (state[@"buttonBar"]) [containers addObject:state[@"buttonBar"]];
+    for (NSArray *page in containers) {
+        if (![page isKindOfClass:NSArray.class]) continue;
+        for (id entry in page) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            if (![entry[@"uniqueIdentifier"] isEqual:uid]) continue;
+            NSArray *lists = entry[@"iconLists"];
+            if (![lists isKindOfClass:NSArray.class] || !lists.count) return nil;
+            NSArray *first = lists[0];
+            if (![first isKindOfClass:NSArray.class]) return nil;
+            NSMutableArray *bids = [NSMutableArray array];
+            for (id item in first) {
+                NSString *bid = ITEntryBundleID(item);
+                if (bid.length) [bids addObject:bid];
+            }
+            return bids;
+        }
+    }
+    return nil;
+}
+static UIImage *ITCustomCover(NSString *uid, CGSize size) {
+    if (!ITFolderEnabled || !uid.length || size.width < 8 || size.height < 8) return nil;
+    NSArray *bids = ITFolderFirstPageBIDs(uid);
+    if (!bids.count) return nil;
+    NSUInteger cols = (NSUInteger)grid.x, rows = (NSUInteger)grid.y;
+    NSUInteger count = MIN(bids.count, cols * rows);
+    if (!count) return nil;
+    CGFloat scale = [UIScreen mainScreen].scale;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale; format.opaque = NO;
+    return [UIGraphicsImageRenderer rendererWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
+        const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
+        CGFloat cw = size.width * span / cols, ch = size.height * span / rows;
+        CGFloat factor = MIN(ITScale / span, 1.0);
+        for (NSUInteger i = 0; i < count; i++) {
+            UIImage *icon = [UIImage _applicationIconImageForBundleIdentifier:bids[i] format:10 scale:scale];
+            if (!icon) continue;
+            NSUInteger y = i / cols, x = i % cols;
+            CGRect cell = CGRectMake(size.width * inset + x * cw, size.height * inset + y * ch, cw, ch);
+            CGRect dest = CGRectInset(cell, cell.size.width * (1 - factor) / 2, cell.size.height * (1 - factor) / 2);
+            CGContextSaveGState(ctx.CGContext);
+            [[UIBezierPath bezierPathWithRoundedRect:dest cornerRadius:dest.size.width * 0.225] addClip];
+            [icon drawInRect:dest];
+            CGContextRestoreGState(ctx.CGContext);
+        }
+    };
+}
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source);
 static void ITUpdatePreview(UIImageView *wrapper) {
     if (objc_getAssociatedObject(wrapper, &ITUpdating)) return;
@@ -568,7 +684,7 @@ static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
         NSStringFromCGRect(wrapper.superview.frame)];
     ITDiagWriteString(line);
 }
-static char ITTargetKey, ITLayoutSigKey;
+static char ITTargetKey, ITLayoutSigKey, ITCoverSigKey;
 // 输出画布跟随 wrapper 的实际 bounds:系统把 wrapper 布局成 64 还是 77,都按同尺寸出图,
 // 不再依赖 UIImageView 的缩放/裁剪方式;bounds 还没布局(0)时退回源图画布。
 static CGSize ITPreviewTarget(UIView *wrapper, UIImage *source) {
@@ -605,11 +721,20 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
     UIImage *next = source;
     if (onDesktop && source) {
         CGSize target = ITPreviewTarget(wrapper, source);
+        NSString *uid = ITFolderUIDFromView(wrapper);
+        NSString *sig = uid ? [NSString stringWithFormat:@"%@|%ldx%ld|%.2f|%.1fx%.1f",
+            uid, (long)grid.x, (long)grid.y, ITScale, target.width, target.height] : nil;
         NSValue *lastTarget = objc_getAssociatedObject(wrapper, &ITTargetKey);
         BOOL fresh = !(last && source == objc_getAssociatedObject(wrapper, &ITSource) &&
-                       lastTarget && CGSizeEqualToSize(lastTarget.CGSizeValue, target));
-        next = fresh ? ITPreviewSize(source, target) : last;
-        if (fresh) ITDiagLogCover(wrapper, source, next);
+                       lastTarget && CGSizeEqualToSize(lastTarget.CGSizeValue, target) &&
+                       ((!sig && !objc_getAssociatedObject(wrapper, &ITCoverSigKey)) ||
+                        [sig isEqual:objc_getAssociatedObject(wrapper, &ITCoverSigKey)]));
+        if (fresh) {
+            UIImage *custom = uid ? ITCustomCover(uid, target) : nil;
+            next = custom ?: ITPreviewSize(source, target);
+            ITDiagLogCover(wrapper, source, next);
+            objc_setAssociatedObject(wrapper, &ITCoverSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else next = last;
         objc_setAssociatedObject(wrapper, &ITTargetKey, [NSValue valueWithCGSize:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     objc_setAssociatedObject(wrapper, &ITSource, onDesktop ? source : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1239,7 +1364,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.71] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.72] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
