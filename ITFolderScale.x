@@ -19,8 +19,8 @@ typedef struct { CGSize size; CGFloat scale; CGFloat cornerRadius; } ITIconImage
 @end
 static BOOL ITNativeScale;
 static BOOL ITUsesGridImageCover;
-static BOOL ITInfoBaseReady;
-static ITIconImageInfo ITInfoBase;
+static BOOL ITFolderInfoBaseReady;
+static ITIconImageInfo ITFolderInfoBase;
 static BOOL ITInfoEqual(ITIconImageInfo a, ITIconImageInfo b) {
     return fabs(a.size.width-b.size.width) < 0.001 && fabs(a.size.height-b.size.height) < 0.001 &&
            fabs(a.scale-b.scale) < 0.001 && fabs(a.cornerRadius-b.cornerRadius) < 0.001;
@@ -34,11 +34,11 @@ static void ITScaleGridConfig(SBIconListGridLayoutConfiguration *c) {
     if (![c respondsToSelector:@selector(setIconImageInfo:)] || ![c respondsToSelector:@selector(iconImageInfo)]) return;
     ITIconImageInfo cur = [c iconImageInfo];
     if (cur.size.width <= 1 || cur.size.height <= 1) return;
-    if (!ITInfoBaseReady) {
-        ITInfoBase = cur;
-        ITInfoBaseReady = YES;
+    if (!ITFolderInfoBaseReady) {
+        ITFolderInfoBase = cur;
+        ITFolderInfoBaseReady = YES;
     }
-    ITIconImageInfo target = ITInfoBase;
+    ITIconImageInfo target = ITFolderInfoBase;
     target.size.width *= ITScale;
     target.size.height *= ITScale;
     target.cornerRadius *= ITScale;
@@ -81,7 +81,30 @@ static ITGrid ITDesktopGrid;
 static BOOL ITDesktopEnabled, ITFolderEnabled;
 static ITIconImageInfo ITDesktopBase;
 static CGFloat ITDesktopFactor;
-static char ITDesktopConfiguredKey;
+static void ITConfigureFolderIconCover(SBIconListGridLayoutConfiguration *c) {
+    if (!ITFolderEnabled || ![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] ||
+        ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
+    c.numberOfPortraitColumns = grid.x;
+    c.numberOfPortraitRows = grid.y;
+    if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = grid.x;
+    if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = grid.y;
+}
+%group ITFolderIconOptionsWithOptions
+%hook SBHDefaultIconListLayoutProvider
+- (void)configureFolderIconConfiguration:(id)c forScreenType:(NSUInteger)t numberOfRows:(NSUInteger)r layoutOptions:(NSUInteger)o {
+    %orig;
+    ITConfigureFolderIconCover(c);
+}
+%end
+%end
+%group ITFolderIconOptionsBasic
+%hook SBHDefaultIconListLayoutProvider
+- (void)configureFolderIconConfiguration:(id)c forScreenType:(NSUInteger)t numberOfRows:(NSUInteger)r {
+    %orig;
+    ITConfigureFolderIconCover(c);
+}
+%end
+%end
 static BOOL ITDesktopLocation(id loc) {
     return [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] ||
            [loc isEqual:@"Root"] || [loc isEqual:@"RootWithWidgets"];
@@ -114,7 +137,6 @@ static _Thread_local BOOL ITBuildingFolder, ITBuildingRoot;
 - (void)configureRootFolderConfiguration:(id)c forScreenType:(NSUInteger)t layoutOptions:(NSUInteger)o {
     %orig;
     ITConfigureDesktop(c);
-    objc_setAssociatedObject(c, &ITDesktopConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 %end
 %end
@@ -123,7 +145,6 @@ static _Thread_local BOOL ITBuildingFolder, ITBuildingRoot;
 - (void)configureRootFolderConfiguration:(id)c forScreenType:(NSUInteger)t {
     %orig;
     ITConfigureDesktop(c);
-    objc_setAssociatedObject(c, &ITDesktopConfiguredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 %end
 %end
@@ -160,7 +181,6 @@ static char ITChecked;
         ITConfigureDesktop(c);
         return layout;
     }
-    if (objc_getAssociatedObject(c, &ITDesktopConfiguredKey)) return layout;
     NSUInteger x = c.numberOfPortraitColumns, y = c.numberOfPortraitRows;
     if (x != (NSUInteger)grid.x || y != (NSUInteger)grid.y) ITConfigure(c);
     else ITScaleGridConfig(c);
@@ -1147,6 +1167,10 @@ static void ITBootDiag(void) {
         }
         ITScale = grid.percent / 100.0;
         ITFolderEnabled = prefs[@"folderX"] || prefs[@"folderY"];
+        if (ITFolderEnabled) {
+            if ([provider instancesRespondToSelector:@selector(configureFolderIconConfiguration:forScreenType:numberOfRows:layoutOptions:)]) %init(ITFolderIconOptionsWithOptions);
+            if ([provider instancesRespondToSelector:@selector(configureFolderIconConfiguration:forScreenType:numberOfRows:)]) %init(ITFolderIconOptionsBasic);
+        }
         ITDesktopEnabled = ITHasDesktopGrid(prefs);
         ITDesktopGrid = ITReadDesktopGrid(prefs);
         ITDesktopFactor = ITDesktopGrid.percent / 100.0;
@@ -1215,7 +1239,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.70] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.71] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
