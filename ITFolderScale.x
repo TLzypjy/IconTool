@@ -194,10 +194,9 @@ static char ITChecked;
 @end
 // 封面安全区留白比例(四边)。0.10 时 5×5 四角小图标仍被封面遮罩切到一点,0.14 给足余量;
 // 缩略图总尺寸维持 13*ITScale=9.1pt 不变,只是把整组格子向中心收拢。
-static const CGFloat ITPreviewInset = 0.14;
+static const CGFloat ITPreviewInset = 0.20;
 static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
-static BOOL ITDesktopPreview(UIView *wrapper);
 static char ITSource, ITRendered, ITUpdating;
 static void ITDiagWriteString(NSString *s);
 
@@ -657,23 +656,24 @@ static void ITUpdatePreview(UIImageView *wrapper) {
     if (objc_getAssociatedObject(wrapper, &ITUpdating)) return;
     UIImage *current = wrapper.image;
     if (!current && !objc_getAssociatedObject(wrapper, &ITRendered)) return;
+    // 预览只处理文件夹图标：应用图标的网格容器也会走到这里，切片会把应用图标变成网格。
+    UIView *iconView = nil;
+    for (UIView *v = wrapper.superview; v; v = v.superview) {
+        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) return;
+        if ([v isKindOfClass:ITIconClass]) { iconView = v; break; }
+    }
+    if (!iconView) return;
+    id icon = nil;
+    @try { icon = [iconView valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
+    BOOL isFolderIcon = [icon isKindOfClass:ITFolderClass] || (icon && [icon respondsToSelector:@selector(folder)]);
+    if (!isFolderIcon) {
+        objc_setAssociatedObject(wrapper, &ITSource, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(wrapper, &ITRendered, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     UIImage *last = objc_getAssociatedObject(wrapper, &ITRendered);
     UIImage *source = last && current == last ? objc_getAssociatedObject(wrapper, &ITSource) : current;
-    BOOL onDesktop = ITDesktopPreview(wrapper);
-    ITApplyPreview(wrapper, onDesktop, current, last, source);
-}
-static BOOL ITDesktopPreview(UIView *wrapper) {
-    BOOL onDesktop = NO;
-    for (UIView *v = wrapper.superview; v; v = v.superview) {
-        if ([v isKindOfClass:ITIconClass]) {
-            SBIconView *host = (SBIconView *)v;
-            NSString *loc = [host respondsToSelector:@selector(location)] ? host.location : nil;
-            onDesktop = [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] || [loc isEqual:@"Root"];
-        }
-        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) { onDesktop = NO; break; }
-        if ([v isKindOfClass:ITRootList]) { onDesktop = YES; break; }
-    }
-    return onDesktop;
+    ITApplyPreview(wrapper, YES, current, last, source);
 }
 static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
     size_t w = 0, h = 0;
@@ -1382,7 +1382,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.74] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.75] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
