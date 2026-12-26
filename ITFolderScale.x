@@ -570,22 +570,29 @@ static NSString *ITFolderUIDFromView(UIView *wrapper) {
                 @try { folder = ((id (*)(id, SEL))objc_msgSend)(icon, @selector(folder)); } @catch (__unused NSException *e) {}
             }
             if (folder) objects = [objects arrayByAddingObject:folder];
+            NSString *displayName = nil;
             for (id obj in objects) {
-                if (![obj isKindOfClass:[NSNull class]]) {
-                    for (NSString *key in @[@"uniqueIdentifier", @"folderUniqueIdentifier"]) {
-                        id uid = nil;
-                        @try { uid = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
-                        if ([uid isKindOfClass:NSString.class] && [uid length]) return uid;
-                    }
+                if ([obj isKindOfClass:[NSNull class]]) continue;
+                for (NSString *key in @[@"uniqueIdentifier", @"folderUniqueIdentifier"]) {
+                    id uid = nil;
+                    @try { uid = [obj valueForKey:key]; } @catch (__unused NSException *e) {}
+                    if ([uid isKindOfClass:NSString.class] && [uid length]) return uid;
+                }
+                if (!displayName) {
+                    id name = nil;
+                    @try { name = [obj valueForKey:@"displayName"]; } @catch (__unused NSException *e) {}
+                    if ([name isKindOfClass:NSString.class] && [name length]) displayName = name;
                 }
             }
-            return nil;
+            return displayName ? [@"n:" stringByAppendingString:displayName] : nil;
         }
     }
     return nil;
 }
 static NSArray *ITFolderFirstPageBIDs(NSString *uid) {
     if (!uid.length) return nil;
+    BOOL byName = [uid hasPrefix:@"n:"];
+    NSString *name = byName ? [uid substringFromIndex:2] : nil;
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SpringBoard/IconState.plist"];
     NSMutableArray *containers = [state[@"iconLists"] mutableCopy] ?: [NSMutableArray array];
     if (state[@"buttonBar"]) [containers addObject:state[@"buttonBar"]];
@@ -593,7 +600,8 @@ static NSArray *ITFolderFirstPageBIDs(NSString *uid) {
         if (![page isKindOfClass:NSArray.class]) continue;
         for (id entry in page) {
             if (![entry isKindOfClass:NSDictionary.class]) continue;
-            if (![entry[@"uniqueIdentifier"] isEqual:uid]) continue;
+            BOOL match = byName ? [entry[@"displayName"] isEqual:name] : [entry[@"uniqueIdentifier"] isEqual:uid];
+            if (!match) continue;
             NSArray *lists = entry[@"iconLists"];
             if (![lists isKindOfClass:NSArray.class] || !lists.count) return nil;
             NSArray *first = lists[0];
@@ -733,6 +741,8 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
         if (fresh) {
             UIImage *custom = uid ? ITCustomCover(uid, target) : nil;
             next = custom ?: ITPreviewSize(source, target);
+            ITDiagWriteString([NSString stringWithFormat:@"[COVER CUSTOM] uid=%@ grid=%ldx%ld custom=%d src=%@ target=%.1fx%.1f\n",
+                uid ?: @"nil", (long)grid.x, (long)grid.y, custom != nil, NSStringFromClass([source class]), target.width, target.height]);
             ITDiagLogCover(wrapper, source, next);
             objc_setAssociatedObject(wrapper, &ITCoverSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } else next = last;
@@ -1365,7 +1375,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.72] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.73] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
