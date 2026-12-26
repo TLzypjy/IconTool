@@ -635,7 +635,7 @@ static UIImage *ITCustomCover(NSString *uid, CGSize size) {
             [icon drawInRect:dest];
             CGContextRestoreGState(ctx.CGContext);
         }
-    };
+    }];
 }
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source);
 static void ITUpdatePreview(UIImageView *wrapper) {
