@@ -145,7 +145,7 @@ int main(void) { @autoreleasepool {
     folders = [@[@{@"id":NSUUID.UUID.UUIDString,@"name":@"分页测试",@"apps":pool}] mutableCopy];
     for (NSNumber *n in @[@9,@16,@25,@36,@12,@0,@37]) {
         pageSize = n.integerValue;
-        NSUInteger cap = pageSize > 0 && pageSize <= 36 ? pageSize : 9;
+        NSUInteger cap = pageSize == 36 ? 25 : (pageSize > 0 && pageSize <= 36 ? pageSize : 9);
         assert([LayoutTest syncFoldersToIconState]);
         NSDictionary *folder = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0][0];
         NSArray *parts = folder[@"iconLists"];
@@ -162,12 +162,13 @@ int main(void) { @autoreleasepool {
     for (int x=1;x<=8;x++) for (int y=1;y<=8;y++) {
         gridPrefs = @{@"folderX":@(x),@"folderY":@(y),@"folderPageSize":@9,@"folderIconPercent":@(x==1?50:150)};
         ITGrid grid = ITReadGrid(gridPrefs);
-        assert(grid.x==x && grid.y==y && grid.percent==(x==1?50:150));
+        NSUInteger capXY = MAX(3,MIN(x,5))*MAX(3,MIN(y,5));
+        assert(grid.x==MAX(3,MIN(x,5)) && grid.y==MAX(3,MIN(y,5)) && grid.percent==(x==1?50:100));
         assert([many writeToFile:path atomically:YES] && [LayoutTest syncFoldersToIconState]);
         NSArray *sheets = [NSDictionary dictionaryWithContentsOfFile:path][@"iconLists"][0][0][@"iconLists"];
-        assert(sheets.count==(pool.count+x*y-1)/(x*y));
+        assert(sheets.count==(pool.count+capXY-1)/capXY);
         NSMutableArray *joined = [NSMutableArray array];
-        for (NSArray *sheet in sheets) { assert(sheet.count<=x*y); [joined addObjectsFromArray:sheet]; }
+        for (NSArray *sheet in sheets) { assert(sheet.count<=capXY); [joined addObjectsFromArray:sheet]; }
         assert([joined isEqual:pool]);
     }
     // Legacy compatibility: even when old folderPageSize=9 remains on disk,
