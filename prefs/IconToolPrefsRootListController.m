@@ -16,6 +16,21 @@
 }
 @end
 
+@interface ITGridSlider : UISlider @end
+@implementation ITGridSlider
+- (CGRect)thumbRectForBounds:(CGRect)bounds trackRect:(CGRect)trackRect value:(float)value {
+    CGRect thumb = [super thumbRectForBounds:bounds trackRect:trackRect value:value];
+    CGFloat span = (CGFloat)self.maximumValue - self.minimumValue;
+    if (span <= 0 || CGRectIsEmpty(trackRect)) return thumb;
+    CGFloat fraction = ((CGFloat)value - self.minimumValue) / span;
+    fraction = MIN(1.0, MAX(0.0, fraction));
+    if (self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) fraction = 1.0 - fraction;
+    // 透明边距仅用于触摸和阴影，圆心沿整条轨道移动。
+    thumb.origin.x = CGRectGetMinX(trackRect) + CGRectGetWidth(trackRect) * fraction - CGRectGetWidth(thumb) * 0.5;
+    return thumb;
+}
+@end
+
 @interface ITGridSliderCell : PSTableCell
 @property(nonatomic,strong) UISlider *gridSlider;
 @property(nonatomic,strong) UILabel *gridValue;
@@ -25,7 +40,7 @@
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuse specifier:(PSSpecifier *)spec {
     if ((self = [super initWithStyle:style reuseIdentifier:reuse specifier:spec])) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
-        _gridSlider = [UISlider new];
+        _gridSlider = [ITGridSlider new];
         // 透明边距保留滑块的操作空间，白色圆点直径为 13 pt。
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30,30)];
         UIImage *thumb = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
@@ -318,7 +333,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.65"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.66"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -671,7 +686,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.65\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.66\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {
