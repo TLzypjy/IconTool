@@ -593,6 +593,12 @@ static NSArray *ITFolderFirstPageBIDs(NSString *uid) {
     if (!uid.length) return nil;
     BOOL byName = [uid hasPrefix:@"n:"];
     NSString *name = byName ? [uid substringFromIndex:2] : nil;
+    // SBFolderIcon 的 uniqueIdentifier 形如 "folder:<UUID>"，IconState 存裸 UUID。
+    NSString *bare = uid;
+    if (!byName) {
+        NSRange colon = [uid rangeOfString:@":"];
+        if (colon.location != NSNotFound && colon.location + 1 < uid.length) bare = [uid substringFromIndex:colon.location + 1];
+    }
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/SpringBoard/IconState.plist"];
     NSMutableArray *containers = [state[@"iconLists"] mutableCopy] ?: [NSMutableArray array];
     if (state[@"buttonBar"]) [containers addObject:state[@"buttonBar"]];
@@ -600,7 +606,8 @@ static NSArray *ITFolderFirstPageBIDs(NSString *uid) {
         if (![page isKindOfClass:NSArray.class]) continue;
         for (id entry in page) {
             if (![entry isKindOfClass:NSDictionary.class]) continue;
-            BOOL match = byName ? [entry[@"displayName"] isEqual:name] : [entry[@"uniqueIdentifier"] isEqual:uid];
+            BOOL match = byName ? [entry[@"displayName"] isEqual:name]
+                                : ([entry[@"uniqueIdentifier"] isEqual:bare] || [entry[@"uniqueIdentifier"] isEqual:uid]);
             if (!match) continue;
             NSArray *lists = entry[@"iconLists"];
             if (![lists isKindOfClass:NSArray.class] || !lists.count) return nil;
@@ -1375,7 +1382,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.73] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.74] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
