@@ -567,7 +567,7 @@ static NSString *ITFolderUIDFromView(UIView *wrapper) {
             NSArray *objects = @[icon ?: [NSNull null]];
             id folder = nil;
             if (icon && [icon respondsToSelector:@selector(folder)]) {
-                @try { folder = [icon folder]; } @catch (__unused NSException *e) {}
+                @try { folder = ((id (*)(id, SEL))objc_msgSend)(icon, @selector(folder)); } @catch (__unused NSException *e) {}
             }
             if (folder) objects = [objects arrayByAddingObject:folder];
             for (id obj in objects) {
@@ -618,7 +618,8 @@ static UIImage *ITCustomCover(NSString *uid, CGSize size) {
     CGFloat scale = [UIScreen mainScreen].scale;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = scale; format.opaque = NO;
-    return [UIGraphicsImageRenderer rendererWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
         const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
         CGFloat cw = size.width * span / cols, ch = size.height * span / rows;
