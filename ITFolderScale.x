@@ -577,56 +577,7 @@ static NSString *ITFolderUIDFromView(UIView *wrapper) {
     }
     return nil;
 }
-static id ITFolderIconFromView(UIView *wrapper) {
-    for (UIView *v = wrapper.superview; v; v = v.superview) {
-        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) return nil;
-        if ([v isKindOfClass:ITIconClass]) {
-            id icon = nil;
-            @try { icon = [v valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
-            return (icon && [icon respondsToSelector:@selector(folder)]) ? icon : nil;
-        }
-    }
-    return nil;
-}
-// 用文件夹自身的 SBIcon 走系统原生的 generateIconImageWithInfo: 生成缩略图，
-// 绝不在 SpringBoard 里调用 _applicationIconImageForBundleIdentifier ——
-// 那条接口会干扰系统的图标加载，让桌面和 Dock 全部变成占位图。
-static UIImage *ITCustomCover(id folderIcon, CGSize size) {
-    if (!ITFolderEnabled || !folderIcon || size.width < 8 || size.height < 8) return nil;
-    if (![folderIcon respondsToSelector:@selector(iconAtListIndex:iconIndex:)] ||
-        ![folderIcon respondsToSelector:@selector(generateIconImageWithInfo:)]) return nil;
-    NSUInteger cols = (NSUInteger)grid.x, rows = (NSUInteger)grid.y;
-    NSUInteger count = cols * rows;
-    if (!count) return nil;
-    CGFloat scale = [UIScreen mainScreen].scale;
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = scale; format.opaque = NO;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    id (*iconFn)(id, SEL, NSUInteger, NSUInteger) = (void *)objc_msgSend;
-    id (*imgFn)(id, SEL, ITIconImageInfo) = (void *)objc_msgSend;
-    SEL iconSel = @selector(iconAtListIndex:iconIndex:);
-    SEL imgSel = @selector(generateIconImageWithInfo:);
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
-        const CGFloat inset = ITPreviewInset, span = 1 - 2 * inset;
-        CGFloat cw = size.width * span / cols, ch = size.height * span / rows;
-        CGFloat factor = MIN(ITScale / span, 1.0);
-        for (NSUInteger i = 0; i < count; i++) {
-            id icon = iconFn(folderIcon, iconSel, 0, i);
-            if (!icon || ![icon respondsToSelector:imgSel]) continue;
-            NSUInteger y = i / cols, x = i % cols;
-            CGRect cell = CGRectMake(size.width * inset + x * cw, size.height * inset + y * ch, cw, ch);
-            CGRect dest = CGRectInset(cell, cell.size.width * (1 - factor) / 2, cell.size.height * (1 - factor) / 2);
-            ITIconImageInfo info;
-            info.size = dest.size;
-            info.scale = scale;
-            info.cornerRadius = dest.size.width * 0.225;
-            UIImage *image = imgFn(icon, imgSel, info);
-            if (!image) continue;
-            [image drawInRect:dest];
-        }
-    }];
-}
+// 启动预缓存阶段只消费已有位图，不按网格容量索引尚未装满的文件夹模型。
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source);
 static void ITUpdatePreview(UIImageView *wrapper) {
     if (objc_getAssociatedObject(wrapper, &ITUpdating)) return;
@@ -722,11 +673,7 @@ static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *curren
                        ((!sig && !objc_getAssociatedObject(wrapper, &ITCoverSigKey)) ||
                         [sig isEqual:objc_getAssociatedObject(wrapper, &ITCoverSigKey)]));
         if (fresh) {
-            id folderIcon = ITFolderIconFromView(wrapper);
-            UIImage *custom = folderIcon ? ITCustomCover(folderIcon, target) : nil;
-            next = custom ?: ITPreviewSize(source, target);
-            ITDiagWriteString([NSString stringWithFormat:@"[COVER CUSTOM] uid=%@ grid=%ldx%ld custom=%d src=%@ target=%.1fx%.1f\n",
-                uid ?: @"nil", (long)grid.x, (long)grid.y, custom != nil, NSStringFromClass([source class]), target.width, target.height]);
+            next = ITPreviewSize(source, target);
             ITDiagLogCover(wrapper, source, next);
             objc_setAssociatedObject(wrapper, &ITCoverSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } else next = last;
@@ -1359,7 +1306,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.76] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.77] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
