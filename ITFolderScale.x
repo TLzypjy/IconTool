@@ -79,8 +79,7 @@ static BOOL ITFolderLocation(id loc) {
 }
 static ITGrid ITDesktopGrid;
 static BOOL ITDesktopEnabled, ITFolderEnabled;
-static ITIconImageInfo ITDesktopBase;
-static CGFloat ITDesktopFactor, ITDesktopEffective = 1.0;
+static CGFloat ITDesktopFactor;
 static void ITConfigureFolderIconCover(SBIconListGridLayoutConfiguration *c) {
     if (!ITFolderEnabled || ![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] ||
         ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
@@ -109,7 +108,18 @@ static BOOL ITDesktopLocation(id loc) {
     return [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] ||
            [loc isEqual:@"Root"] || [loc isEqual:@"RootWithWidgets"];
 }
-// Separate native image metrics: never reuse the open-folder size for a home-screen icon.
+static BOOL ITDesktopAppIcon(UIView *view) {
+    if (![view isKindOfClass:ITIconClass]) return NO;
+    id icon = nil;
+    @try { icon = [view valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
+    BOOL folder = [icon isKindOfClass:ITFolderClass];
+    if (!folder && [icon respondsToSelector:@selector(folder)]) {
+        @try { folder = ((id (*)(id, SEL))objc_msgSend)(icon, @selector(folder)) != nil; }
+        @catch (__unused NSException *e) { folder = YES; }
+    }
+    return icon && !folder;
+}
+// Root layout controls only the grid. Scale ordinary app views after layout.
 static void ITConfigureDesktop(SBIconListGridLayoutConfiguration *c) {
     if (!ITDesktopEnabled || ![c respondsToSelector:@selector(setNumberOfPortraitColumns:)] ||
         ![c respondsToSelector:@selector(setNumberOfPortraitRows:)]) return;
@@ -117,20 +127,6 @@ static void ITConfigureDesktop(SBIconListGridLayoutConfiguration *c) {
     c.numberOfPortraitRows = ITDesktopGrid.y;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeColumns:)]) c.numberOfLandscapeColumns = ITDesktopGrid.y;
     if ([c respondsToSelector:@selector(setNumberOfLandscapeRows:)]) c.numberOfLandscapeRows = ITDesktopGrid.x;
-    if (![c respondsToSelector:@selector(iconImageInfo)] || ![c respondsToSelector:@selector(setIconImageInfo:)]) return;
-    ITIconImageInfo current = [c iconImageInfo];
-    if (!(current.size.width > 1 && current.size.height > 1)) return;
-    // 以本进程首次见到的原始桌面图标尺寸为基准；重复配置时不会逐次缩小。
-    if (ITDesktopBase.size.width == 0) ITDesktopBase = current;
-    ITIconImageInfo target = ITDesktopBase;
-    CGFloat width = CGRectGetWidth(UIScreen.mainScreen.bounds);
-    CGFloat fit = (width - 16.0) / ITDesktopGrid.x - 4.0;
-    CGFloat factor = fit > 0 ? MIN(ITDesktopFactor, fit / ITDesktopBase.size.width) : ITDesktopFactor;
-    ITDesktopEffective = factor;
-    target.size.width *= factor;
-    target.size.height *= factor;
-    target.cornerRadius *= factor;
-    if (!ITInfoEqual(current, target)) [c setIconImageInfo:target];
 }
 static _Thread_local BOOL ITBuildingFolder, ITBuildingRoot;
 %group ITDesktopOptionsWithOptions
@@ -194,7 +190,7 @@ static char ITChecked;
 @end
 // 封面安全区留白比例(四边)。0.10 时 5×5 四角小图标仍被封面遮罩切到一点,0.14 给足余量;
 // 缩略图总尺寸维持 13*ITScale=9.1pt 不变,只是把整组格子向中心收拢。
-static const CGFloat ITPreviewInset = 0.22;
+static const CGFloat ITPreviewInset = 0.26;
 static _Thread_local NSInteger ITInZoomCalculation;
 static _Thread_local BOOL ITReadingMiniFrame;
 static char ITSource, ITRendered, ITUpdating;
@@ -219,10 +215,9 @@ static BOOL ITInFolder(SBIconView *v) {
 - (NSUInteger)numberOfColumns;
 - (NSUInteger)numberOfRows;
 @end
-static UIImage *ITPreviewSize(UIImage *source, CGSize size) {
+static UIImage *ITPreviewSize(UIImage *source, CGSize size, CGRect visible) {
     CGImageRef bitmap = source.CGImage;
-    if (!bitmap) return source;
-    if (size.width < 1 || size.height < 1) size = source.size;
+    if (!bitmap || size.width < 8 || size.height < 8 || source.size.width <= 0 || source.size.height <= 0) return source;
     size_t w = CGImageGetWidth(bitmap), h = CGImageGetHeight(bitmap);
     BOOL metrics = [source respondsToSelector:@selector(numberOfColumns)] && [source respondsToSelector:@selector(numberOfRows)];
     NSUInteger cols = metrics ? [source numberOfColumns] : (NSUInteger)grid.x;
@@ -246,9 +241,9 @@ static UIImage *ITPreviewSize(UIImage *source, CGSize size) {
     __block BOOL valid = YES;
     UIImage *output = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
         CGContextSetInterpolationQuality(ctx.CGContext, kCGInterpolationHigh);
-        // 所有格子坐标都按源画布(77pt)计算;输出画布尺寸不同时用 CTM 等比映射,
-        // 这样 wrapper 实际 bounds 是 64 还是 77,内容布局比例完全一致。
-        CGContextScaleCTM(ctx.CGContext, size.width / source.size.width, size.height / source.size.height);
+        // Match the wrapper canvas, but center the artwork in the visible parent crop.
+        CGContextTranslateCTM(ctx.CGContext, visible.origin.x, visible.origin.y);
+        CGContextScaleCTM(ctx.CGContext, visible.size.width / source.size.width, visible.size.height / source.size.height);
         CGFloat cw = w * span / (s * cols), ch = h * span / (s * rows);
         for (NSInteger y = 0; y < (NSInteger)rows; y++) for (NSInteger x = 0; x < (NSInteger)cols; x++) {
             NSUInteger index = (NSUInteger)y * cols + (NSUInteger)x;
@@ -361,25 +356,26 @@ static void ITApplyLayerScale(SBIconView *view) {
     layer.transform = target;
     [CATransaction commit];
 }
+static CGFloat ITDesktopViewFactor(SBIconView *view) {
+    if (!ITDesktopEnabled || !ITDesktopAppIcon(view)) return 1.0;
+    UIView *root = nil;
+    for (UIView *p = view.superview; p; p = p.superview) {
+        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] ||
+            [p isKindOfClass:ITFolderList] || [p isKindOfClass:ITFloatyFolder]) return 1.0;
+        if ([p isKindOfClass:ITRootList]) root = p;
+    }
+    if (!root) return 1.0;
+    CGFloat fit = (CGRectGetWidth(root.bounds) - 16.0) / ITDesktopGrid.x - 4.0;
+    CGFloat width = CGRectGetWidth(view.bounds);
+    return (fit > 0 && width > 0) ? MIN(ITDesktopFactor, fit / width) : ITDesktopFactor;
+}
 static void ITScaleContents(SBIconView *view, BOOL inside) {
-    if (ITNativeScale || (!ITDesktopEnabled && ITScale == 1.0)) return;
-    if (!inside || ITScale == 1.0) {
+    if (!inside || ITNativeScale || ITScale == 1.0) {
         ITRemoveLayerScale(view);
-        if (!inside && ITDesktopEnabled && [view respondsToSelector:@selector(location)] && ITDesktopLocation(view.location)) {
-            for (UIView *p = view.superview; p; p = p.superview) {
-                if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] || [p isKindOfClass:ITFolderList]) break;
-                if ([p isKindOfClass:ITRootList]) {
-                    CGFloat fit = (CGRectGetWidth(p.bounds) - 16.0) / ITDesktopGrid.x - 4.0;
-                    CGFloat w = CGRectGetWidth(view.bounds);
-                    if (w > 0 && w <= 90 && fit > 0) {
-                        CGFloat scale = MIN(ITDesktopFactor, fit / w);
-                        if (scale < 1.0) { ITApplySublayerScale(view, scale); return; }
-                    }
-                    break;
-                }
-            }
-        }
-        ITRemoveSublayerScale(view);
+        // Scale the entire visual cell, including system-rendered title layers.
+        CGFloat factor = inside ? 1.0 : ITDesktopViewFactor(view);
+        if (factor < 1.0) ITApplySublayerScale(view, factor);
+        else ITRemoveSublayerScale(view);
         return;
     }
     if (ITZoomFresh(view)) {
@@ -503,46 +499,20 @@ static void ITRefreshLoadedIcons(UIView *parent) {
 }
 %end
 %end
-static char ITLabelBaseKey;
-static void ITUpdateDesktopLabel(SBIconView *view) {
-    BOOL onRoot = NO;
-    for (UIView *p = view.superview; p; p = p.superview) {
-        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] || [p isKindOfClass:ITFolderList]) { onRoot = NO; break; }
-        if ([p isKindOfClass:ITRootList]) { onRoot = YES; break; }
-    }
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:view];
-    while (stack.count) {
-        UIView *v = [stack lastObject]; [stack removeLastObject];
-        if ([v isKindOfClass:UILabel.class]) {
-            UILabel *label = (UILabel *)v;
-            id baseFont = objc_getAssociatedObject(label, &ITLabelBaseKey);
-            UIFont *font = [baseFont isKindOfClass:UIFont.class] ? baseFont : nil;
-            if (!font) {
-                font = label.font;
-                if (font) objc_setAssociatedObject(label, &ITLabelBaseKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            CGFloat scale = (onRoot && ITDesktopEnabled) ? ITDesktopEffective : 1.0;
-            UIFont *target = font ? [UIFont fontWithDescriptor:font.fontDescriptor size:MAX(1.0, font.pointSize * scale)] : nil;
-            if (target && ![label.font isEqual:target]) label.font = target;
-        }
-        [stack addObjectsFromArray:v.subviews];
-    }
-}
 %hook SBIconView
 - (void)didMoveToSuperview {
     %orig;
-    if (self.superview) { ITScaleContents(self, ITNeedsScale(self)); ITUpdateDesktopLabel(self); }
+    if (self.superview) { ITScaleContents(self, ITNeedsScale(self)); }
 }
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) { ITScaleContents(self, ITNeedsScale(self)); ITUpdateDesktopLabel(self); }
+    if (self.window) { ITScaleContents(self, ITNeedsScale(self)); }
 }
 - (void)layoutSubviews {
     %orig;
     // 等系统完成分页布局，已应用相同比例时 ITScaleContents 直接返回。
     ITScaleContents(self, ITNeedsScale(self));
-    ITUpdateDesktopLabel(self);
-}
+   }
 %end
 
 @interface _SBIconGridWrapperView : UIImageView @end
@@ -585,22 +555,16 @@ static void ITUpdatePreview(UIImageView *wrapper) {
     if (!current && !objc_getAssociatedObject(wrapper, &ITRendered)) return;
     // 预览只处理文件夹图标：应用图标的网格容器也会走到这里，切片会把应用图标变成网格。
     UIView *iconView = nil;
+    BOOL excluded = NO;
     for (UIView *v = wrapper.superview; v; v = v.superview) {
-        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) return;
-        if ([v isKindOfClass:ITIconClass]) { iconView = v; break; }
+        if ([v isKindOfClass:ITDockList] || [v isKindOfClass:ITFloatingDock]) { excluded = YES; break; }
+        if (!iconView && [v isKindOfClass:ITIconClass]) iconView = v;
     }
-    if (!iconView) return;
     id icon = nil;
     @try { icon = [iconView valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
-    BOOL isFolderIcon = [icon isKindOfClass:ITFolderClass] || (icon && [icon respondsToSelector:@selector(folder)]);
-    if (!isFolderIcon) {
-        objc_setAssociatedObject(wrapper, &ITSource, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(wrapper, &ITRendered, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
     UIImage *last = objc_getAssociatedObject(wrapper, &ITRendered);
     UIImage *source = last && current == last ? objc_getAssociatedObject(wrapper, &ITSource) : current;
-    ITApplyPreview(wrapper, YES, current, last, source);
+    ITApplyPreview(wrapper, !excluded && [icon isKindOfClass:ITFolderClass], current, last, source);
 }
 static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
     size_t w = 0, h = 0;
@@ -628,22 +592,23 @@ static void ITDiagLogCover(UIView *wrapper, UIImage *source, UIImage *result) {
     ITDiagWriteString(line);
 }
 static char ITTargetKey, ITLayoutSigKey, ITCoverSigKey;
-// 输出画布跟随 wrapper 的实际 bounds:系统把 wrapper 布局成 64 还是 77,都按同尺寸出图,
-// 不再依赖 UIImageView 的缩放/裁剪方式;bounds 还没布局(0)时退回源图画布。
-static CGSize ITPreviewTarget(UIView *wrapper, UIImage *source) {
-    // 系统封面网格容器为 77×77，外层带圆角裁切的容器为 64×64；
-    // 优先按真正可见的裁切框生成封面，不能先被源图 77×77 短路。
-    UIView *clip = wrapper.superview;
-    if (clip && clip.layer.masksToBounds && clip.bounds.size.width >= 8 && clip.bounds.size.height >= 8) {
-        CGFloat side = MIN(clip.bounds.size.width, clip.bounds.size.height);
-        return CGSizeMake(side, side);
+// Preserve the wrapper geometry: the parent crop is offset within its bitmap.
+static CGRect ITPreviewVisibleRect(UIView *wrapper) {
+    CGRect bounds = wrapper.bounds;
+    for (UIView *p = wrapper.superview; p; p = p.superview) {
+        if (p.clipsToBounds || p.layer.mask) {
+            CGRect crop = [wrapper convertRect:p.bounds fromView:p];
+            if (crop.size.width >= 8 && crop.size.height >= 8) {
+                // Each wrapper is a page. Use the viewport extent, not its animated
+                // offset, so off-screen pages render identically before a swipe.
+                CGFloat w = MIN(bounds.size.width, crop.size.width);
+                CGFloat h = MIN(bounds.size.height, crop.size.height);
+                return CGRectMake((bounds.size.width-w)/2, (bounds.size.height-h)/2, w, h);
+            }
+        }
+        if ([p isKindOfClass:ITIconClass]) break;
     }
-    CGSize b = wrapper.bounds.size;
-    if (b.width >= 8 && b.height >= 8) {
-        CGFloat side = MIN(b.width, b.height);
-        return CGSizeMake(side, side);
-    }
-    return source.size;
+    return (CGRect){CGPointZero, bounds.size};
 }
 static void ITLogCoverLayout(UIView *wrapper) {
     if (![wrapper isKindOfClass:UIImageView.class]) return;
@@ -666,21 +631,22 @@ static void ITLogCoverLayout(UIView *wrapper) {
     ITDiagWriteString([NSString stringWithFormat:@"[COVER LAYOUT] %@\n", sig]);
 }
 static void ITApplyPreview(UIImageView *wrapper, BOOL onDesktop, UIImage *current, UIImage *last, UIImage *source) {
-    if (onDesktop && last && last == current) return;
     if (!onDesktop && !last) return;
     UIImage *next = source;
     if (onDesktop && source) {
-        CGSize target = ITPreviewTarget(wrapper, source);
+        CGSize target = wrapper.bounds.size;
+        if (target.width < 8 || target.height < 8) return;
+        CGRect visible = ITPreviewVisibleRect(wrapper);
         NSString *uid = ITFolderUIDFromView(wrapper);
-        NSString *sig = uid ? [NSString stringWithFormat:@"%@|%ldx%ld|%.2f|%.1fx%.1f",
-            uid, (long)grid.x, (long)grid.y, ITScale, target.width, target.height] : nil;
+        NSString *sig = [NSString stringWithFormat:@"%@|%ldx%ld|%.2f|%@",
+            uid ?: @"-", (long)grid.x, (long)grid.y, ITScale, NSStringFromCGRect(visible)];
         NSValue *lastTarget = objc_getAssociatedObject(wrapper, &ITTargetKey);
         BOOL fresh = !(last && source == objc_getAssociatedObject(wrapper, &ITSource) &&
                        lastTarget && CGSizeEqualToSize(lastTarget.CGSizeValue, target) &&
                        ((!sig && !objc_getAssociatedObject(wrapper, &ITCoverSigKey)) ||
                         [sig isEqual:objc_getAssociatedObject(wrapper, &ITCoverSigKey)]));
         if (fresh) {
-            next = ITPreviewSize(source, target);
+            next = ITPreviewSize(source, target, visible);
             ITDiagLogCover(wrapper, source, next);
             objc_setAssociatedObject(wrapper, &ITCoverSigKey, sig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         } else next = last;
@@ -1313,7 +1279,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.79] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.80] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
