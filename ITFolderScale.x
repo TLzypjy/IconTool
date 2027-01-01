@@ -514,15 +514,16 @@ static void ITUpdateDesktopLabel(SBIconView *view) {
     while (stack.count) {
         UIView *v = [stack lastObject]; [stack removeLastObject];
         if ([v isKindOfClass:UILabel.class]) {
-            id baseFont = objc_getAssociatedObject(v, &ITLabelBaseKey);
+            UILabel *label = (UILabel *)v;
+            id baseFont = objc_getAssociatedObject(label, &ITLabelBaseKey);
             UIFont *font = [baseFont isKindOfClass:UIFont.class] ? baseFont : nil;
             if (!font) {
-                font = v.font;
-                if (font) objc_setAssociatedObject(v, &ITLabelBaseKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                font = label.font;
+                if (font) objc_setAssociatedObject(label, &ITLabelBaseKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             CGFloat scale = (onRoot && ITDesktopEnabled) ? ITDesktopEffective : 1.0;
             UIFont *target = font ? [UIFont fontWithDescriptor:font.fontDescriptor size:MAX(1.0, font.pointSize * scale)] : nil;
-            if (target && ![v.font isEqual:target]) v.font = target;
+            if (target && ![label.font isEqual:target]) label.font = target;
         }
         [stack addObjectsFromArray:v.subviews];
     }
