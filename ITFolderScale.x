@@ -514,16 +514,15 @@ static void ITUpdateDesktopLabel(SBIconView *view) {
     while (stack.count) {
         UIView *v = [stack lastObject]; [stack removeLastObject];
         if ([v isKindOfClass:UILabel.class]) {
-            NSValue *baseVal = objc_getAssociatedObject(v, &ITLabelBaseKey);
-            CGAffineTransform base = baseVal ? baseVal.CGAffineTransformValue : v.transform;
-            if (!baseVal) objc_setAssociatedObject(v, &ITLabelBaseKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CGAffineTransform target = onRoot && ITDesktopEnabled
-                ? CGAffineTransformScale(base, ITDesktopEffective, ITDesktopEffective) : base;
-            if (!CGAffineTransformEqualToTransform(v.transform, target)) {
-                [CATransaction begin]; [CATransaction setDisableActions:YES];
-                v.transform = target;
-                [CATransaction commit];
+            id baseFont = objc_getAssociatedObject(v, &ITLabelBaseKey);
+            UIFont *font = [baseFont isKindOfClass:UIFont.class] ? baseFont : nil;
+            if (!font) {
+                font = v.font;
+                if (font) objc_setAssociatedObject(v, &ITLabelBaseKey, font, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+            CGFloat scale = (onRoot && ITDesktopEnabled) ? ITDesktopEffective : 1.0;
+            UIFont *target = font ? [UIFont fontWithDescriptor:font.fontDescriptor size:MAX(1.0, font.pointSize * scale)] : nil;
+            if (target && ![v.font isEqual:target]) v.font = target;
         }
         [stack addObjectsFromArray:v.subviews];
     }
@@ -631,19 +630,19 @@ static char ITTargetKey, ITLayoutSigKey, ITCoverSigKey;
 // 输出画布跟随 wrapper 的实际 bounds:系统把 wrapper 布局成 64 还是 77,都按同尺寸出图,
 // 不再依赖 UIImageView 的缩放/裁剪方式;bounds 还没布局(0)时退回源图画布。
 static CGSize ITPreviewTarget(UIView *wrapper, UIImage *source) {
-    CGSize src = source.size, b = wrapper.bounds.size;
-    if (b.width >= 8 && b.height >= 8) {
-        CGFloat side = MIN(b.width, b.height);
-        if (fabs(side - src.width) > 0.5 || fabs(side - src.height) > 0.5) return CGSizeMake(side, side);
-    }
-    // SBIconGridWrapperView 默认是 77×77，但它的圆角父视图只有 64×64。
-    // 直接拿 source.size 作为目标会让最外圈绘制到父视图外面，再被系统裁掉。
+    // 系统封面网格容器为 77×77，外层带圆角裁切的容器为 64×64；
+    // 优先按真正可见的裁切框生成封面，不能先被源图 77×77 短路。
     UIView *clip = wrapper.superview;
     if (clip && clip.layer.masksToBounds && clip.bounds.size.width >= 8 && clip.bounds.size.height >= 8) {
         CGFloat side = MIN(clip.bounds.size.width, clip.bounds.size.height);
         return CGSizeMake(side, side);
     }
-    return src;
+    CGSize b = wrapper.bounds.size;
+    if (b.width >= 8 && b.height >= 8) {
+        CGFloat side = MIN(b.width, b.height);
+        return CGSizeMake(side, side);
+    }
+    return source.size;
 }
 static void ITLogCoverLayout(UIView *wrapper) {
     if (![wrapper isKindOfClass:UIImageView.class]) return;
@@ -1313,7 +1312,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.78] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.79] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
