@@ -187,6 +187,7 @@ static char ITChecked;
 %end
 @interface SBIconView : UIView
 - (NSString *)location;
+- (UIView *)iconImageView;
 @end
 // 封面安全区留白比例(四边)。0.10 时 5×5 四角小图标仍被封面遮罩切到一点,0.14 给足余量;
 // 缩略图总尺寸维持 13*ITScale=9.1pt 不变,只是把整组格子向中心收拢。
@@ -369,15 +370,31 @@ static CGFloat ITDesktopViewFactor(SBIconView *view) {
     CGFloat width = CGRectGetWidth(view.bounds);
     return (fit > 0 && width > 0) ? MIN(ITDesktopFactor, fit / width) : ITDesktopFactor;
 }
+static char ITDesktopImageBaseKey, ITDesktopImageAppliedKey;
+static void ITScaleDesktopImage(SBIconView *view, CGFloat factor) {
+    UIView *image = [view respondsToSelector:@selector(iconImageView)] ? [view iconImageView] : nil;
+    if (![image isKindOfClass:UIView.class]) return;
+    NSValue *applied = objc_getAssociatedObject(image, &ITDesktopImageAppliedKey);
+    CGAffineTransform base = image.transform;
+    if (applied && CGAffineTransformEqualToTransform(base, applied.CGAffineTransformValue)) {
+        NSValue *saved = objc_getAssociatedObject(image, &ITDesktopImageBaseKey);
+        if (saved) base = saved.CGAffineTransformValue;
+    }
+    CGAffineTransform target = CGAffineTransformScale(base, factor, factor);
+    if (CGAffineTransformEqualToTransform(image.transform, target)) return;
+    objc_setAssociatedObject(image, &ITDesktopImageBaseKey, [NSValue valueWithCGAffineTransform:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(image, &ITDesktopImageAppliedKey, [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [CATransaction begin]; [CATransaction setDisableActions:YES]; image.transform = target; [CATransaction commit];
+}
 static void ITScaleContents(SBIconView *view, BOOL inside) {
-    if (!inside || ITNativeScale || ITScale == 1.0) {
+    if (ITNativeScale || ITScale == 1.0) {
         ITRemoveLayerScale(view);
-        // Scale the entire visual cell, including system-rendered title layers.
-        CGFloat factor = inside ? 1.0 : ITDesktopViewFactor(view);
-        if (factor < 1.0) ITApplySublayerScale(view, factor);
-        else ITRemoveSublayerScale(view);
+        ITRemoveSublayerScale(view);
+        ITScaleDesktopImage(view, (!inside && !ITInFolder(view)) ? ITDesktopViewFactor(view) : 1.0);
         return;
     }
+    ITScaleDesktopImage(view, 1.0);
+    if (!inside) { ITRemoveLayerScale(view); ITRemoveSublayerScale(view); return; }
     if (ITZoomFresh(view)) {
         ITRemoveLayerScale(view);
         ITApplySublayerScale(view, ITScale);
@@ -1279,7 +1296,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.80] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.81] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
