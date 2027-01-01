@@ -70,7 +70,7 @@
     BOOL scale = [_gridKey hasSuffix:@"IconPercent"], column = [_gridKey hasSuffix:@"X"];
     NSDictionary *prefs = [ITPrefsManager readPrefs];
     ITGrid g = desktop ? ITReadDesktopGrid(prefs) : ITReadGrid(prefs);
-    _gridSlider.minimumValue = scale ? 0.5f : (desktop ? 4.0f : 3.0f);
+    _gridSlider.minimumValue = scale ? 0.3f : (desktop ? 4.0f : 3.0f);
     _gridSlider.maximumValue = scale ? 1.0f : (desktop ? 7.0f : 5.0f);
     _gridSlider.value = scale ? g.percent/100.0 : (column ? g.x : g.y);
     self.textLabel.text = spec.name;
@@ -381,7 +381,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0,0,width,112)];
     footer.tag = 783041;
     footer.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    NSArray *lines = @[@"作者：TL", @"版本号：0.7.77"];
+    NSArray *lines = @[@"作者：TL", @"版本号：0.7.78"];
     for (NSUInteger i = 0; i < lines.count; i++) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0,8 + i*25,width,22)];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -750,7 +750,7 @@ static NSString *const ITRepoURL = @"https://tlzypjy.github.io/jb-repo/";
     }
 
     NSString *title = synced ? @"已应用到桌面" : @"写入失败";
-    NSString *msg = [NSString stringWithFormat:@"版本 0.7.77\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
+    NSString *msg = [NSString stringWithFormat:@"版本 0.7.78\n配置文件夹 %lu 个(有应用 %lu 个)\n写入状态: %@",
                      (unsigned long)folders.count, (unsigned long)withApps,
                      synced ? @"成功" : @"失败"];
     if (!synced) {

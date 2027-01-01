@@ -10,7 +10,7 @@ static inline NSString *ITPathIdentity(NSString *side, const void *address) {
     Dl_info image = {0};
     dladdr(address, &image);
     NSMutableString *text = [NSMutableString stringWithFormat:
-        @"[PATH IDENTITY v0.7.77 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
+        @"[PATH IDENTITY v0.7.78 side=%@] time=%@ process=%@ pid=%d uid=%u euid=%u executable=%@ image=%s\n",
         side, NSDate.date, NSProcessInfo.processInfo.processName, getpid(),
         (unsigned)getuid(), (unsigned)geteuid(), NSBundle.mainBundle.executablePath,
         image.dli_fname ?: "?"];
@@ -54,7 +54,7 @@ static inline BOOL ITHasDesktopGrid(NSDictionary *p) {
 }
 static inline ITGrid ITReadDesktopGrid(NSDictionary *p) {
     return (ITGrid){ITNumber(p[@"desktopX"],4,7,4), ITNumber(p[@"desktopY"],4,7,6),
-                    ITNumber(p[@"desktopIconPercent"],50,100,100)};
+                    ITNumber(p[@"desktopIconPercent"],30,100,100)};
 }
 static inline NSUInteger ITDesktopCapacity(NSDictionary *p) {
     ITGrid desktop = ITReadDesktopGrid(p);
@@ -66,6 +66,6 @@ static inline ITGrid ITReadGrid(NSDictionary *prefs) {
     for (NSInteger i=1;i<=8;i++) if (old%i==0 && old/i<=8 && i>=old/i) { cols=i; rows=old/i; break; }
     NSInteger x = ITNumber(prefs[@"folderX"],1,8,cols);
     NSInteger y = ITNumber(prefs[@"folderY"],1,8,rows);
-    NSInteger percent = ITNumber(prefs[@"folderIconPercent"],50,150,100);
+    NSInteger percent = ITNumber(prefs[@"folderIconPercent"],30,150,100);
     return (ITGrid){MAX(3,MIN(x,5)),MAX(3,MIN(y,5)),MIN(percent,100)};
 }

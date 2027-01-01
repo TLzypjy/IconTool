@@ -636,6 +636,13 @@ static CGSize ITPreviewTarget(UIView *wrapper, UIImage *source) {
         CGFloat side = MIN(b.width, b.height);
         if (fabs(side - src.width) > 0.5 || fabs(side - src.height) > 0.5) return CGSizeMake(side, side);
     }
+    // SBIconGridWrapperView 默认是 77×77，但它的圆角父视图只有 64×64。
+    // 直接拿 source.size 作为目标会让最外圈绘制到父视图外面，再被系统裁掉。
+    UIView *clip = wrapper.superview;
+    if (clip && clip.layer.masksToBounds && clip.bounds.size.width >= 8 && clip.bounds.size.height >= 8) {
+        CGFloat side = MIN(clip.bounds.size.width, clip.bounds.size.height);
+        return CGSizeMake(side, side);
+    }
     return src;
 }
 static void ITLogCoverLayout(UIView *wrapper) {
@@ -1306,7 +1313,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.77] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.78] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;

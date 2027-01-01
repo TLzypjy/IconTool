@@ -43,7 +43,7 @@
 		<dict>
 			<key>cell</key><string>PSGroupCell</string>
 			<key>label</key><string>布局大小</string>
-			<key>footerText</key><string>X 为列数，Y 为行数。本组分别设置文件夹图标与桌面图标；桌面范围为 4–7 列、4–7 行，Dock 不变。拖动自动保存，点右上角「应用」后生效。</string>
+			<key>footerText</key><string>文件夹与桌面图标大小范围为 0.30×–1.00×。X 为列数，Y 为行数；桌面范围为 4–7 列、4–7 行，Dock 不变。拖动自动保存，点右上角「应用」后生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key><string>PSStaticTextCell</string>
