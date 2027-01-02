@@ -108,16 +108,27 @@ static BOOL ITDesktopLocation(id loc) {
     return [loc isEqual:@"SBIconLocationRoot"] || [loc isEqual:@"SBIconLocationRootWithWidgets"] ||
            [loc isEqual:@"Root"] || [loc isEqual:@"RootWithWidgets"];
 }
+// 桌面缩放白名单：普通 App 与文件夹封面都跟随桌面缩放，小组件一律排除。
+// 小组件宿主在 iOS 里同样是 SBIconView，但 icon 是 SBWidgetApplicationIcon（或带 widgetIdentifier），
+// 此前被误判成普通 App 一起缩了；文件夹封面此前被 !folder 排除，导致封面和标题不缩。
 static BOOL ITDesktopAppIcon(UIView *view) {
     if (![view isKindOfClass:ITIconClass]) return NO;
+    NSString *viewCls = NSStringFromClass([view class]);
+    if ([viewCls containsString:@"Widget"]) return NO;
     id icon = nil;
     @try { icon = [view valueForKey:@"icon"]; } @catch (__unused NSException *e) {}
-    BOOL folder = [icon isKindOfClass:ITFolderClass];
-    if (!folder && [icon respondsToSelector:@selector(folder)]) {
-        @try { folder = ((id (*)(id, SEL))objc_msgSend)(icon, @selector(folder)) != nil; }
-        @catch (__unused NSException *e) { folder = YES; }
+    if (!icon) return NO;
+    NSString *iconCls = NSStringFromClass([icon class]);
+    if ([iconCls containsString:@"Widget"]) return NO;
+    for (NSString *key in @[@"widgetIdentifier", @"widgetSize", @"widget"]) {
+        @try {
+            if ([icon respondsToSelector:NSSelectorFromString(key)] && [icon valueForKey:key]) return NO;
+        } @catch (__unused NSException *e) {}
     }
-    return icon && !folder;
+    @try {
+        if ([icon respondsToSelector:@selector(isWidget)] && ((BOOL (*)(id, SEL))objc_msgSend)(icon, @selector(isWidget))) return NO;
+    } @catch (__unused NSException *e) {}
+    return YES;
 }
 // Root layout controls only the grid. Scale ordinary app views after layout.
 static void ITConfigureDesktop(SBIconListGridLayoutConfiguration *c) {
@@ -359,12 +370,15 @@ static void ITApplyLayerScale(SBIconView *view) {
 }
 static CGFloat ITDesktopViewFactor(SBIconView *view) {
     if (!ITDesktopScaleEnabled || !ITDesktopAppIcon(view)) return 1.0;
-    BOOL root = NO;
+    BOOL root = NO, dock = NO;
     for (UIView *p = view.superview; p; p = p.superview) {
-        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock] ||
-            [p isKindOfClass:ITFolderList] || [p isKindOfClass:ITFloatyFolder]) return 1.0;
+        // 文件夹内部图标由 ITScale / 原生布局控制，这里只管桌面与 Dock 上的图标视图。
+        if ([p isKindOfClass:ITFolderList] || [p isKindOfClass:ITFloatyFolder]) return 1.0;
+        if ([p isKindOfClass:ITDockList] || [p isKindOfClass:ITFloatingDock]) dock = YES;
         if ([p isKindOfClass:ITRootList]) root = YES;
     }
+    // Dock 栏图标与桌面图标一起按 desktopIconPercent 缩放。
+    if (dock) return ITDesktopFactor;
     NSString *loc = [view respondsToSelector:@selector(location)] ? view.location : nil;
     if (!root && !ITDesktopLocation(loc)) return 1.0;
     return ITDesktopFactor;
@@ -1281,7 +1295,7 @@ static void ITBootDiag(void) {
             %init(ITFolderCrossfade);
         }
         if (ITDockList) %init(ITDockDiag);
-        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.82] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
+        ITDiagWriteString([NSString stringWithFormat:@"[COVER INIT v0.7.83] gridWrapper=%@ setImage=%d scale=%.2f grid=%ldx%ld inset=%.2f\n",
             NSClassFromString(@"_SBIconGridWrapperView"), [NSClassFromString(@"_SBIconGridWrapperView") instancesRespondToSelector:@selector(setImage:)] ? 1 : 0,
             ITScale, (long)grid.x, (long)grid.y, ITPreviewInset]);
         %init;
